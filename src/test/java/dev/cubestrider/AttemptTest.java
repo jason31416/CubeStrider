@@ -1,0 +1,119 @@
+package dev.cubestrider;
+
+import java.util.*;
+import java.nio.file.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static dev.cubestrider.Attempt.Result.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class AttemptTest {
+    private static Chart.Note note(int ms,Integer landing,boolean cp) {
+        return new Chart.Note(ms,new int[3],.8,cp?"a.ogg":null,0,landing);
+    }
+    private static Attempt route() {
+        return new Attempt(List.of(note(0,null,true),note(1200,1200,false),note(2400,2400,true),
+                note(3700,3600,false),note(4800,4800,false),note(6000,6000,false)));
+    }
+    @Test void boundariesAndFirstContact() {
+        for(int d:new int[]{-1001,-1000,-501,-500,-100,0,100,500,501,1000,1001}) {
+            var a=route();
+            assertTrue(a.startOnMovement(10000));
+            assertFalse(a.startOnMovement(10500));
+            var expected=Math.abs(d)>1000?MISS:Math.abs(d)<=500?PERFECT:d<0?EARLY:LATE;
+            assertEquals(expected,a.land(1,11200+d));
+            assertEquals(IGNORED,a.land(1,11200));
+            assertEquals(expected==MISS?0:expected!=PERFECT?100000:Math.abs(d)<=100?200000:190000,a.score().points());
+            assertEquals(2,a.next());
+            assertEquals(PERFECT,a.land(2,12400));
+            assertEquals(expected==MISS?1:2,a.combo());
+        }
+    }
+    @Test void lateFallPerfectOnlyPassingSegmentCounts() {
+        var a=route();
+        a.jump(0,0);
+        a.land(1,1200);
+        a.land(2,2400);
+        var saved=a.score();
+        assertEquals(LATE,a.land(3,4250));
+        assertEquals(PERFECT,a.land(5,6000));
+        assertEquals(1,a.score().miss());
+        a.reset(false,true);
+        assertEquals(saved.points(),a.score().points());
+        assertEquals(2,a.score().maxCombo());
+        assertEquals(0,a.combo());
+        assertEquals(2400,a.elapsed(50000));
+        a.startOnMovement(50000);
+        assertEquals(PERFECT,a.land(3,51200));
+        assertEquals(PERFECT,a.land(4,52400));
+        assertEquals(PERFECT,a.land(5,53600));
+        assertEquals(new Attempt.Score(1000000,5,0,0,0,3,1,0),a.score());
+        assertEquals("clear",a.score().badge());
+        a.reset(false);
+        assertEquals(1,a.score().retries());
+        assertEquals(1,a.score().deaths());
+        a.reset(true);
+        assertEquals(new Attempt.Score(0,0,0,0,0,0,0,0),a.score());
+    }
+    @Test void badCheckpointContactCommitsAndCannotBeRescored() {
+        var a=route();
+        a.startOnMovement(0);
+        assertEquals(MISS,a.land(2,5000));
+        assertEquals(2,a.score().miss());
+        assertEquals(2400,a.start().ms());
+        a.reset(false);
+        a.jump(2,8000);
+        assertEquals(IGNORED,a.land(2,8000));
+        assertEquals(2,a.score().miss());
+    }
+    @Test void optionalIsNeutralAndFallLimitTracksRequiredPads() {
+        var a=new Attempt(List.of(note(0,null,true),new Chart.Note(900,new int[]{0,20,0},1,null,0,900),
+                new Chart.Note(1200,new int[]{0,-20,0},1,null,0,1200,1500,true),
+                new Chart.Note(1800,new int[]{0,23,0},1,null,0,1800)));
+        assertEquals(-2,a.fallLimit());
+        a.startOnMovement(0);
+        a.land(1,900);
+        assertEquals(18,a.fallLimit());
+        var saved=a.score();
+        a.land(2,1200);
+        assertEquals(saved,a.score());
+        assertEquals(18,a.fallLimit());
+        a.land(3,1800);
+        assertEquals(1000000,a.score().points());
+        assertEquals("ap",a.score().badge());
+        a.reset(true);
+        a.startOnMovement(0);
+        a.land(1,900);
+        a.land(3,2500);
+        assertEquals("fc",a.score().badge());
+    }
+    @Test void legacyTakeoffStillCommitsOnlyBeforeCheckpointDeparture() {
+        var a=new Attempt(List.of(note(0,null,true),note(900,null,false),note(2100,null,true),note(3000,null,false)));
+        assertFalse(a.startOnMovement(0));
+        assertEquals(PERFECT,a.jump(0,5000));
+        assertTrue(a.reach(2));
+        assertEquals(EARLY,a.jump(2,6500));
+        a.reset(false);
+        assertEquals(1,a.score().perfect());
+        assertEquals(1,a.score().miss());
+        assertEquals(0,a.score().early());
+        assertEquals(PERFECT,a.jump(2,20000));
+    }
+    @Test void personalBestPerSongWithHistory(@TempDir Path temp) throws Exception {
+        UUID id=UUID.randomUUID();
+        Path file=temp.resolve("scores.sqlite");
+        var best=new Attempt.Score(990000,10,0,0,0,7,1,2);
+        var lower=new Attempt.Score(950000,9,1,0,0,10,0,0);
+        try(Scores db=new Scores(file)) {
+            assertNull(db.best("fixture",id));
+            db.record("fixture",id,"A",best);
+            db.record("fixture",id,"A",lower);
+            db.record("fixture",UUID.randomUUID(),"B",lower);
+            db.record("other",id,"A",lower);
+        }
+        try(Scores db=new Scores(file)) {
+            assertEquals(best,db.best("fixture",id));
+            assertEquals(List.of(new Scores.Entry("A",best),new Scores.Entry("B",lower)),db.top("fixture"));
+        }
+    }
+}

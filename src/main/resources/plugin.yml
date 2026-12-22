@@ -1,0 +1,13 @@
+name: CubeStrider
+version: 0.9.0
+main: dev.cubestrider.CubeStrider
+api-version: '1.21.8'
+commands:
+  cs:
+    aliases: [cubestrider]
+    description: Open song selection or manage a run
+    usage: /cs
+permissions:
+  cubestrider.reload:
+    description: Reload configuration, translations and songs
+    default: op

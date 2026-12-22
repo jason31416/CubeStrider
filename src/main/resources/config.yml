@@ -1,0 +1,8 @@
+# Use a file from lang/ without its extension. Console messages always use English.
+language: zh_CN
+# Leave blank to select the first available chart by ID.
+default-song: ""
+# Remote clients need a public URL and access to this TCP port.
+pack-bind: 0.0.0.0
+pack-port: 8127
+pack-url: http://127.0.0.1:8127

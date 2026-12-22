@@ -1,0 +1,59 @@
+# CubeStrider 0.9.0
+
+A rhythm parkour minigame for a dedicated Paper 1.21.8 server with Java 21. The client uses vanilla movement and one resource pack per song.
+
+## Install
+
+1. Run `mvn package`. Put `target/cube-strider-0.9.0.jar` in the server's `plugins/` directory and start Paper. The plugin creates an empty `plugins/CubeStrider/charts/` directory. No songs are bundled or downloaded.
+2. Install a trusted [chart](CHART.md) by placing its ZIP or extracted folder directly in `charts/`. Install only one copy per song ID. Run `/cs reload`. A fresh server can also load charts placed there before startup.
+3. For remote players set `pack-url` in [config.yml](src/main/resources/config.yml) to the publicly reachable HTTP(S) URL and open the download port (default TCP 8127). The default loopback URL is for local play. Each player needs to accept the music pack and turn up Jukebox / Note Blocks.
+4. The first server world is the lobby. Use adventure mode, full hunger, all particles and normal movement speed. Right-click the compass or type `/cs`. Left-click a disc to play or right-click for the leaderboard. Hover over the disc for chart and personal best details. A full hotbar leaves the command available.
+5. Move or jump to start. Turning in place keeps the clock stopped. The grey ring fills before departure, cyan cues takeoff, the smallest gold ring marks landing and the lavender diamond previews the following jump. On slime, release jump and sneak.
+6. Hold the item in slot 1 to retry or slot 9 to abandon the run. Right-click twice within 1.5 seconds, releasing the button between clicks. Changing slots cancels confirmation. The original items and selected slot return on exit, disconnect or orderly shutdown. Use an empty lobby inventory on a dedicated server because the slot backup lives in memory.
+
+## Scoring
+
+The action bar shows the last judgment and a red–yellow–green timing bar with a white position marker. The boss bar tracks song time and score. A skipped required target becomes MISS when a later target is reached. First contact resolves each target once. Optional pads carry no points and leave the combo unchanged. The guide's visual timing and chart grace are independent of scoring.
+
+| Absolute error | Judgment | Credit |
+| --- | --- | --- |
+| 0–100 ms | PERFECT | 100% |
+| 101–500 ms | PERFECT | Linear from 100% down to 95% |
+| 501–1000 ms | EARLY or LATE | 50% |
+| Over 1000 ms or skipped | MISS | 0% |
+
+A full run is worth 1,000,000 points. Each required target has equal weight. Only the final total is rounded. SS starts at 99%, S+ at 96%, S at 93%, A at 90%, B at 80% and C at 70%. Lower scores receive D. A clear without a MISS or a rewind earns FULL COMBO, upgraded to ALL PERFECT if every required target was PERFECT.
+
+A checkpoint commits all judgments through its landing. Falling or retrying discards every later judgment, restores the committed score and maximum combo, and resets the current streak. Falls and manual retries are counted separately and cost no points. Only a fall automatically rewinds. The fall line sits two blocks below the lowest of the last required contact and the next two required pads. A MISS or a pause leaves the player in control.
+
+Chat shows the final breakdown with replay, leaderboard and song select links. The top ten show each player's best finish. Hover a row for judgment counts and run details. Ties use fewer misses, then earlier completion. SQLite stores all finishes in `records.sqlite`.
+
+## Commands and language
+
+Use /cubestrider as an alias for /cs.
+
+| Command | Action |
+| --- | --- |
+| /cs | Open song selection |
+| /cs list | List IDs and songs |
+| /cs play [id] | Play default-song or the first available ID in alphabetical order |
+| /cs top [id] | Show the leaderboard |
+| /cs retry | Return to the last checkpoint |
+| /cs restart | Reset the run and all counters |
+| /cs leave | Cancel loading or abandon the run |
+| /cs volume [music 0-100] | Show or set music volume for the next start or retry |
+| /cs reload [id] | Reload configuration, languages and one or all songs. Requires cubestrider.reload (OP by default) |
+
+Set `language` to a filename stem from `plugins/CubeStrider/lang/`. The default is zh_CN. The console uses en_US. Edit the [MiniMessage templates](src/main/resources/lang) and use `/cs reload`. Missing keys fall back to bundled translations, then English. Keep placeholder names intact. Values from player names and chart files are inserted as literal text. Song titles, credits, difficulty and hints come directly from chart metadata in every language. Existing games retain their original chart and HUD until exit.
+
+## Charts and operations
+
+The server reads folders and ZIPs through the same [chart format](CHART.md). The selector shows up to 21 songs per page, sorted by ID. Use /cs reload for additions, removals and changed IDs. Use /cs reload ID for one song. Both commands also refresh settings and language files. Restart after replacing the plugin JAR.
+
+At startup the plugin logs invalid charts and skips duplicate IDs. During reload an invalid selection, duplicate ID or failed port bind keeps the previous catalog and settings. Active players can finish their runs. Pending downloads for changed charts may need to be requested again.
+
+The dedicated void world cubestrider_sky holds reusable lanes spaced 2048 blocks apart. Its cubestrider-lanes.txt registry ties regions to layout keys. On startup, an arena without a registry is moved to a timestamped backup. Removing a song preserves its slots for later reuse. Dynamic blocks and displays reset independently of static scenery. Lane preparation shares a roughly 5 ms budget per tick and starts at most one player per tick. Chunk loads can exceed that budget. Pack downloads use four workers. The pack-cache directory is rebuildable while the server is stopped.
+
+## Development
+
+Run `mvn test` with Java 21 or later. Tests use synthetic chart data and a mock server. Real music, schematics, chart compilers and full-song simulations belong in a separate chart workspace. The Maven resource list only includes configuration, the plugin descriptor and language files.

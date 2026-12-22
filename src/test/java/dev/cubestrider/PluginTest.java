@@ -1,0 +1,460 @@
+package dev.cubestrider;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockbukkit.mockbukkit.*;
+import org.bukkit.Material;
+import org.bukkit.Location;
+import org.bukkit.SoundCategory;
+import org.bukkit.Particle;
+import org.bukkit.entity.Entity;
+import org.mockbukkit.mockbukkit.entity.PlayerMock;
+import java.nio.file.*;
+import java.net.*;
+import java.util.*;
+import java.util.zip.*;
+import java.io.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PluginTest {
+    static Lang lang;
+    static ServerMock server;
+    static Chart.Song song;
+    @TempDir static Path worlds;
+    @BeforeAll static void start() throws Exception {
+        server=MockBukkit.mock(new ChartServerMock() {
+            @Override public File getWorldContainer() { return worlds.toFile(); }
+        });
+        var lobby=new org.mockbukkit.mockbukkit.world.WorldMock(Material.STONE,-64,320,64);
+        lobby.setName("lobby");
+        server.addWorld(lobby);
+        lang=Lang.load(worlds,"en_US");
+        song=Chart.load(Fixture.create(worlds.resolve("fixture")));
+    }
+    @AfterAll static void stop() { MockBukkit.unmock(); }
+    @Test void finishShowsTitleAndSeparatedChatCard(@TempDir Path temp) throws Exception {
+        var player=new PlayerMock(server,"Finisher") {
+            net.kyori.adventure.title.Title title;
+            @Override public void showTitle(net.kyori.adventure.title.Title t) { title=t; }
+        };
+        try(var scores=new Scores(temp.resolve("records.sqlite"))) {
+            var results=new Results(scores,server.getLogger());
+            var plain=net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+            var score=new Attempt.Score(1000000,123,0,0,0,123,0,0);
+            results.finish(player,lang,song,score);
+            assertEquals("ALL PERFECT",plain.serialize(player.title.title()));
+            assertEquals("SS   1,000,000",plain.serialize(player.title.subtitle()));
+            assertEquals("",player.nextMessage());
+            assertTrue(player.nextMessage().contains("Test Song"));
+            assertEquals(score,scores.best(song.scoreKey(),player.getUniqueId()));
+        }
+    }
+    @Test void loadPluginAndReloadCharts() throws Exception {
+        var config=new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("language","en_US");
+        config.set("pack-bind","127.0.0.1");
+        config.set("pack-port",0);
+        var plugin=MockBukkit.loadWithConfig(CubeStrider.class,config);
+        assertTrue(plugin.isEnabled());
+        assertNotNull(server.getWorld("cubestrider_sky"));
+        var command=Objects.requireNonNull(plugin.getCommand("cs"));
+        var user=server.addPlayer("Tester");
+        String[] reload={"reload"};
+        assertFalse(plugin.onTabComplete(user,command,"cs",new String[]{"rel"}).contains("reload"));
+        while(user.nextMessage()!=null) {}
+        assertTrue(plugin.onCommand(user,command,"cs",reload));
+        assertTrue(user.nextMessage().contains("Missing reload permission"));
+        user.setOp(true);
+        assertTrue(plugin.onTabComplete(user,command,"cs",new String[]{"rel"}).contains("reload"));
+        assertTrue(plugin.onCommand(user,command,"cs",new String[0]));
+        var menu=assertInstanceOf(SongMenu.class,user.getOpenInventory().getTopInventory().getHolder());
+        assertNull(menu.song(22));
+        assertEquals(Material.BARRIER,menu.getInventory().getItem(22).getType());
+        user.closeInventory();
+        for(String action:List.of("list","play","top")) {
+            plugin.onCommand(user,command,"cs",new String[]{action});
+            assertTrue(user.nextMessage().contains("No songs installed"));
+        }
+        var data=plugin.getDataFolder().toPath();
+        var zip=data.resolve("charts/release-1.zip");
+        Fixture.zip(worlds.resolve("fixture"),zip,"wrapped/");
+        // loadWithConfig retains the supplied object. Edit only the on-disk copy.
+        config=org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(new StringReader(config.saveToString()));
+        config.set("default-song","fixture");
+        config.save(data.resolve("config.yml").toFile());
+        java.util.function.BiConsumer<String[],String> refresh=(args,expected)->{
+            assertTrue(plugin.onCommand(user,command,"cs",args));
+            assertTrue(user.nextMessage().contains("Loading configuration"));
+            long deadline=System.nanoTime()+10_000_000_000L;
+            while(System.nanoTime()<deadline) {
+                server.getScheduler().performOneTick();
+                String result=user.nextMessage();
+                if(result!=null) { assertTrue(result.contains(expected),result); return; }
+                java.util.concurrent.locks.LockSupport.parkNanos(5_000_000L);
+            }
+            fail("Timed out waiting for /cs reload");
+        };
+        refresh.accept(reload,"Reloaded");
+        assertEquals("fixture",plugin.getConfig().getString("default-song"));
+        String[] play={"play",""};
+        assertTrue(plugin.onTabComplete(user,command,"cs",play).contains("fixture"));
+        plugin.onCommand(user,command,"cs",new String[0]);
+        menu=SongMenu.current(user);
+        assertEquals("fixture",menu.song(22));
+        assertEquals(Material.DIAMOND,menu.getInventory().getItem(22).getType());
+        assertTrue(menu.getInventory().getItem(22).getItemMeta().hasLore());
+        var click=user.simulateInventoryClick(user.getOpenInventory(),org.bukkit.event.inventory.ClickType.RIGHT,22);
+        assertTrue(click.isCancelled());
+        server.getScheduler().performOneTick();
+        assertEquals("",user.nextMessage());
+        assertTrue(user.nextMessage().contains("Top 10"));
+        while(user.nextMessage()!=null) {}
+        var dir=Fixture.create(data.resolve("charts/duplicate"));
+        refresh.accept(reload,"Reload failed");
+        Files.writeString(dir.resolve("chart.json"),"{");
+        assertTrue(plugin.onTabComplete(user,command,"cs",new String[]{"reload",""}).contains("fixture"));
+        // An unrelated invalid chart must not block a targeted reload.
+        refresh.accept(new String[]{"reload","fixture"},"Reloaded");
+        config.set("default-song","");
+        config.save(data.resolve("config.yml").toFile());
+        refresh.accept(reload,"Reload failed");
+        assertEquals("fixture",plugin.getConfig().getString("default-song"));
+        assertTrue(plugin.onTabComplete(user,command,"cs",play).contains("fixture"));
+        Files.move(dir,data.resolve("removed"));
+        Files.delete(zip);
+        refresh.accept(reload,"Reloaded");
+        assertEquals("",plugin.getConfig().getString("default-song"));
+        assertFalse(plugin.onTabComplete(user,command,"cs",play).contains("fixture"));
+        try(var busy=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"))) {
+            config.set("pack-port",busy.getLocalPort());
+            config.save(data.resolve("config.yml").toFile());
+            refresh.accept(reload,"Reload failed");
+            assertEquals(0,plugin.getConfig().getInt("pack-port"));
+        }
+    }
+    @Test void controlsRequireReleaseAndRestoreSlots() {
+        var plugin=MockBukkit.createMockPlugin();
+        var commands=new ArrayList<String>();
+        var p=new PlayerMock(server,"Controls") {
+            @Override public boolean performCommand(String command) { return commands.add(command); }
+        };
+        server.addPlayer(p);
+        var inv=p.getInventory();
+        inv.setItem(0,new org.bukkit.inventory.ItemStack(Material.APPLE,3));
+        inv.setItem(8,new org.bukkit.inventory.ItemStack(Material.DIAMOND));
+        inv.setHeldItemSlot(6);
+        var runs=new HashMap<UUID,Run>();
+        // The server fixture may already have handed this player its lobby compass.
+        inv.setItem(4,null);
+        // MockBukkit has no ItemComponentTypesBridge. Supply release events ourselves.
+        var controls=new Controls(plugin,runs,item->{});
+        controls.lobby(p,lang,false);
+        inv.setHeldItemSlot(4);
+        java.util.function.Supplier<org.bukkit.event.player.PlayerInteractEvent> press=()->
+            new org.bukkit.event.player.PlayerInteractEvent(p,org.bukkit.event.block.Action.RIGHT_CLICK_AIR,
+                inv.getItemInMainHand(),null,org.bukkit.block.BlockFace.SELF,org.bukkit.inventory.EquipmentSlot.HAND);
+        controls.interact(press.get(),0);
+        assertEquals(List.of("cs"),commands);
+        inv.setHeldItemSlot(6);
+        var lane=new Lane(server.getWorld("lobby"),10,song);
+        runs.put(p.getUniqueId(),new Run(p,lane,lang,new AudioMix(),score->{}));
+        controls.enter(p,lang);
+        assertEquals(4,inv.getHeldItemSlot());
+        assertEquals(Material.ECHO_SHARD,inv.getItem(0).getType());
+        assertEquals(Material.RED_DYE,inv.getItem(8).getType());
+        inv.setHeldItemSlot(0);
+        controls.interact(press.get(),100);
+        controls.interact(press.get(),300);
+        assertEquals(1,commands.size());
+        controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),3));
+        controls.interact(press.get(),500);
+        assertEquals(List.of("cs","cs retry"),commands);
+        inv.setHeldItemSlot(8);
+        controls.interact(press.get(),520);
+        controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),1));
+        controls.held(new org.bukkit.event.player.PlayerItemHeldEvent(p,8,7));
+        controls.interact(press.get(),600);
+        assertEquals(2,commands.size());
+        controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),2));
+        controls.interact(press.get(),2200);
+        assertEquals(2,commands.size());
+        controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),2));
+        controls.interact(press.get(),2400);
+        assertEquals("cs leave",commands.getLast());
+        controls.restore(p);
+        assertEquals(6,inv.getHeldItemSlot());
+        assertEquals(3,inv.getItem(0).getAmount());
+        assertEquals(Material.DIAMOND,inv.getItem(8).getType());
+    }
+    @Test void replacePackOnSamePort(@TempDir Path dir) throws Exception {
+        Path source=worlds.resolve("fixture");
+        Path copy=Files.createDirectory(dir.resolve("fixture"));
+        try(var files=Files.list(source)) {
+            for(Path file:files.toList()) Files.copy(file,copy.resolve(file.getFileName()));
+        }
+        assertSame(song,Chart.read(copy).resolve(song));
+        var fromDisk=Chart.read(copy,dir.resolve("cache")).resolve(null);
+        try(var server=Pack.serve("127.0.0.1",0,List.of(fromDisk))) {
+            var url="http://127.0.0.1:"+server.server().getAddress().getPort()+fromDisk.pack().path();
+            try(var in=URI.create(url).toURL().openStream()) { assertArrayEquals(song.pack().bytes(),in.readAllBytes()); }
+        }
+        var notes=song.chart().notes().stream().filter(Chart.Note::checkpoint).toList();
+        Files.copy(source.resolve(notes.getLast().audio()),copy.resolve(notes.getFirst().audio()),StandardCopyOption.REPLACE_EXISTING);
+        var changed=Chart.read(copy).resolve(song);
+        assertNotEquals(song.pack().path(),changed.pack().path());
+        assertSame(song.scene(),changed.scene());
+        try(var http=Pack.serve("127.0.0.1",0,List.of(song))) {
+            String url="http://127.0.0.1:"+http.server().getAddress().getPort();
+            http.publish(List.of(changed));
+            try(var in=URI.create(url+changed.pack().path()).toURL().openStream()) {
+                assertArrayEquals(changed.pack().bytes(),in.readAllBytes());
+            }
+            assertThrows(FileNotFoundException.class,()->URI.create(url+song.pack().path()).toURL().openStream());
+        }
+    }
+    @Test void actualPack() throws Exception {
+        var s=Pack.serve("127.0.0.1",0,List.of(song));
+        try(s; var stream=URI.create("http://127.0.0.1:"+s.server().getAddress().getPort()+song.pack().path()).toURL().openStream()) {
+            var bytes=stream.readAllBytes();
+            assertArrayEquals(song.pack().bytes(),bytes);
+            var zip=new ZipInputStream(new ByteArrayInputStream(bytes));
+            var entries=new HashSet<String>();
+            for(ZipEntry e;(e=zip.getNextEntry())!=null;) {
+                entries.add(e.getName());
+                if(e.getName().endsWith("sounds.json")) {
+                    var sounds=com.google.gson.JsonParser.parseString(new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                    for(var track:song.chart().tracks()) {
+                        var id=Pack.musicKey(song.id(),track).split(":")[1];
+                        var file=sounds.getAsJsonObject(id).getAsJsonArray("sounds").get(0).getAsJsonObject().get("name").getAsString();
+                        assertEquals(Pack.key(song.id(),track.audio()),file);
+                    }
+                }
+            }
+            assertTrue(entries.contains("assets/cubestrider/sounds.json"));
+            assertEquals(2+song.chart().notes().stream().filter(Chart.Note::checkpoint).count(),entries.size());
+            for(var n:song.chart().notes()) if(n.checkpoint()) assertTrue(entries.contains("assets/cubestrider/sounds/fixture/"+n.audio().replace(".ogg","")+".ogg"));
+        }
+        assertTrue(s.workers().isShutdown());
+    }
+    @Test void staleArenaIsMovedIntactAndCurrentArenaIsReused(@TempDir Path temp) throws Exception {
+        Path arena=Files.createDirectory(temp.resolve("cubestrider_sky"));
+        Files.writeString(arena.resolve("level.dat"),"legacy");
+        Path backup=CubeStrider.archiveStaleArena(arena);
+        assertEquals("legacy",Files.readString(backup.resolve("level.dat")));
+        assertFalse(Files.exists(arena));
+        Files.createDirectory(arena);
+        Path registry=arena.resolve("cubestrider-lanes.txt");
+        Files.write(registry,List.of(song.mapKey()));
+        assertNull(CubeStrider.archiveStaleArena(arena));
+        Files.writeString(registry,"");
+        assertNull(CubeStrider.archiveStaleArena(arena));
+    }
+    @Test void interactionStockAndRetry(@TempDir Path dir) throws Exception {
+        Path demo=Files.createDirectory(dir.resolve("demo"));
+        Files.copy(worlds.resolve("fixture/0.ogg"),demo.resolve("theme.ogg"));
+        Files.writeString(demo.resolve("chart.json"),"""
+            {"title":"build","formatVersion":2,"bpm":100,
+             "notes":[{"ms":0,"pos":[0,0,0],"radius":1,"audio":"theme.ogg"},
+                      {"ms":500,"landing":500,"pos":[0,0,0],"radius":1,"condition":{"type":"place_block","pos":[1,0,0],"block":"stone"}},
+                      {"ms":1000,"landing":1000,"pos":[0,0,0],"radius":1,"condition":{"type":"break_block","pos":[1,0,0],"block":"stone"}},
+                      {"ms":1600,"landing":1600,"pos":[3,0,0],"radius":1,"condition":{"type":"enter","pos":[3,1,0],"to":[3,2,0]}}],
+             "events":[{"ms":0,"pos":[0,0,0],"block":"gold_block"},
+                       {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}}]}
+            """);
+        var song=Chart.load(demo);
+        var lane=new Lane(server.getWorld("lobby"),19,song);
+        while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
+        var p=new PlayerMock(server,"Builder") {
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+            @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,T data) {}
+        };
+        server.addPlayer(p);
+        var score=new AtomicInteger(-1);
+        var run=new Run(p,lane,lang,new AudioMix(),s->score.set(s.points()));
+        assertTrue(run.enter());
+        var origin=lane.spawn(song.chart().notes().getFirst());
+        var base=origin.clone().subtract(0,1,0).getBlock();
+        var east=org.bukkit.block.BlockFace.EAST;
+        var placed=base.getRelative(east);
+        for(int t:List.of(0,2000)) {
+            assertTrue(placed.getType().isAir());
+            run.jump(origin,t);
+            run.tick(t+50);
+            run.interact(base,org.bukkit.block.BlockFace.NORTH,false,t+500);
+            assertTrue(placed.getType().isAir());
+            run.interact(base,east,false,t+500);
+            assertEquals(Material.STONE,placed.getType());
+            if(t==0) assertTrue(run.retry(true));
+        }
+        run.interact(placed,east,true,3000);
+        assertTrue(placed.getType().isAir());
+        p.teleport(origin.clone().add(3,0,0));
+        run.tick(3600);
+        assertEquals(1000000,score.get());
+        run.stop();
+    }
+    @Test void actionBarKeepsUpdatingWithActualTiming() {
+        var player=new PlayerMock(server,"Meter") {
+            net.kyori.adventure.text.Component bar;
+            @Override public void sendActionBar(net.kyori.adventure.text.Component component) { bar=component; }
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+            @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int n,double dx,double dy,double dz,double speed,T data) {}
+            String text() {
+                return net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(bar);
+            }
+        };
+        server.addPlayer(player);
+        var notes=song.chart().notes();
+        var lane=new Lane(server.getWorld("lobby"),7,song);
+        var run=new Run(player,lane,lang,new AudioMix(),score->{});
+        assertTrue(run.retry(true));
+
+        long early=500000;
+        run.jump(lane.spawn(notes.getFirst()),early);
+        player.teleport(lane.spawn(notes.get(1)));
+        player.setOnGround(true);
+        assertTrue(run.tick(early+notes.get(1).landing()-120));
+        assertTrue(run.tick(early+notes.get(1).landing()-119));
+        assertTrue(player.text().contains("PERFECT"),player.text());
+        assertEquals("-".repeat(13)+"▬"+"-".repeat(17)+"   PERFECT",player.text());
+        assertTrue(run.retry(false));
+        assertEquals("Move or jump to start",player.text());
+        assertTrue(run.retry(true));
+        long late=600000;
+        run.jump(lane.spawn(notes.getFirst()),late);
+        player.teleport(lane.spawn(notes.get(1)));
+        player.setOnGround(true);
+        assertTrue(run.tick(late+notes.get(1).landing()+600));
+        assertTrue(run.tick(late+notes.get(1).landing()+601));
+        assertTrue(player.text().contains("LATE"),player.text());
+
+        assertTrue(run.retry(true));
+        long missed=700000;
+        run.jump(lane.spawn(notes.getFirst()),missed);
+        player.setOnGround(false);
+        assertTrue(run.tick(missed+notes.get(1).landing()+1001));
+        assertFalse(player.text().contains("MISS"),"time in the air never resets");
+        assertEquals(lane.spawn(notes.getFirst()),player.getLocation());
+        player.teleport(lane.spawn(notes.get(1)));
+        player.setOnGround(true);
+        assertTrue(run.tick(missed+notes.get(1).landing()+1002));
+        assertTrue(run.tick(missed+notes.get(1).landing()+1003));
+        assertTrue(player.text().contains("MISS"),player.text());
+        assertEquals(lane.spawn(notes.get(1)),player.getLocation());
+        run.stop();
+    }
+    @Test void mixChangesApplyToHitsImmediatelyAndMusicOnRetry() {
+        var player=new PlayerMock(server,"Audio") {
+            final List<String> played=new ArrayList<>();
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {
+                played.add(sound+" "+category+" "+volume);
+            }
+            @Override public void stopSound(String sound, SoundCategory category) {}
+            @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int n,double dx,double dy,double dz,double speed,T data) {}
+        };
+        server.addPlayer(player);
+        var lane=new Lane(server.getWorld("lobby"),13,song);
+        var mix=new AudioMix();
+        var run=new Run(player,lane,lang,mix,score->{});
+        var notes=song.chart().notes();
+        assertTrue(run.retry(true));
+        run.jump(lane.spawn(notes.getFirst()),0);
+        mix.music=45;
+        run.ground(lane.spawn(notes.get(1)),notes.get(1).landing());
+        run.ground(lane.spawn(notes.get(2)),notes.get(2).landing());
+        assertTrue(run.retry(true));
+        run.jump(lane.spawn(notes.getFirst()),5000);
+        assertEquals(List.of(Pack.key(song.id(),0)+" RECORDS 0.68",Pack.key(song.id(),0)+" RECORDS 0.45"),player.played);
+    }
+    @Test void walkingMovementStartsClockAndMusicButTurningDoesNot() {
+        var player=new PlayerMock(server,"Walker") {
+            final List<String> played=new ArrayList<>();
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {
+                played.add(sound);
+            }
+            @Override public void stopSound(String sound,SoundCategory category) {}
+            @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int n,double dx,double dy,double dz,double speed,T data) {}
+        };
+        server.addPlayer(player);
+        var notes=song.chart().notes();
+        var lane=new Lane(server.getWorld("lobby"),9,song);
+        var run=new Run(player,lane,lang,new AudioMix(),score->{});
+        assertTrue(run.retry(true));
+        assertTrue(player.played.isEmpty(),"retry waits for movement");
+        Location start=lane.spawn(notes.getFirst());
+        Location turned=start.clone();
+        turned.setYaw(turned.getYaw()+35);
+        long origin=900000;
+        run.moved(start,turned,origin);
+        assertTrue(player.played.isEmpty(),"turning the camera does not start the music");
+        Location step=start.clone().add(.2,0,0);
+        run.moved(start,step,origin);
+        assertEquals(List.of(Pack.musicKey(song.id(),song.chart().tracks().getFirst())),player.played);
+        Location first=lane.spawn(notes.get(1));
+        player.teleport(first);
+        player.setOnGround(true);
+        assertTrue(run.tick(origin+notes.get(1).landing()));
+        assertEquals(List.of(Pack.musicKey(song.id(),song.chart().tracks().getFirst())),player.played);
+        run.stop();
+    }
+    @Test void onlyFallingResets() {
+        var player=new PlayerMock(server,"Continuous") {
+            net.kyori.adventure.text.Component bar;
+            @Override public void sendActionBar(net.kyori.adventure.text.Component component) { bar=component; }
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+            @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int n,double dx,double dy,double dz,double speed,T data) {}
+            String text() {
+                return net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(bar);
+            }
+        };
+        server.addPlayer(player);
+        var notes=song.chart().notes();
+        var lane=new Lane(server.getWorld("lobby"),8,song);
+        var run=new Run(player,lane,lang,new AudioMix(),score->{});
+        assertTrue(run.retry(true));
+        Location start=lane.spawn(notes.getFirst());
+        long origin=800000;
+        run.jump(start,origin);
+        player.setOnGround(false);
+
+        Location skippedTo=lane.spawn(notes.get(2));
+        player.teleport(skippedTo);
+        player.setOnGround(true);
+        int secondLanding=notes.get(2).landing();
+        assertTrue(run.tick(origin+secondLanding));
+        assertTrue(run.tick(origin+secondLanding+1));
+        assertEquals(skippedTo,player.getLocation(),"missing pad 1 still allows scoring pad 2");
+        assertTrue(player.text().contains("PERFECT"),player.text());
+        assertTrue(player.text().contains("MISS"),player.text());
+
+        Location offTargetGround=skippedTo.clone().add(-50,0,0);
+        player.teleport(offTargetGround);
+        player.setOnGround(true);
+        assertTrue(run.tick(origin+secondLanding+2));
+        assertEquals(offTargetGround,player.getLocation(),
+                "standing on a solid surface above the local fall threshold is safe");
+
+        player.teleport(skippedTo.clone().subtract(0,100,0));
+        player.setOnGround(false);
+        assertTrue(run.tick(origin+secondLanding+3));
+        assertEquals(start,player.getLocation(),"falling off the route returns to the checkpoint");
+        assertEquals("Move or jump to start",player.text());
+
+        long stalledOrigin=900000;
+        assertTrue(run.retry(true));
+        run.jump(start,stalledOrigin);
+        player.setOnGround(false);
+        Location hovering=start.clone().add(0,8,0);
+        player.teleport(hovering);
+        int firstDue=notes.stream().skip(1).filter(n->!n.optional()).findFirst().orElseThrow().landing();
+        assertTrue(run.tick(stalledOrigin+firstDue+2000-1));
+        assertEquals(hovering,player.getLocation(),"not stalled one millisecond before two seconds");
+        assertTrue(run.tick(stalledOrigin+firstDue+2000));
+        assertEquals(hovering,player.getLocation(),"waiting no longer forces a retry");
+        run.stop();
+    }
+}
