@@ -48,7 +48,7 @@ final class SceneEffects {
         if(shape==null || shape.equals("cloud") || shape.equals("point")) {
             if(shape==null && e.particle()==null) spread=.32;
             if("point".equals(shape)) spread=0;
-            player.spawnParticle(type,x,y,z,e.count(),spread,spread,spread,speed,data);
+            lane.particle(player,type,x,y,z,e.count(),spread,spread,spread,speed,data);
             return;
         }
         for(int i=0;i<e.count();i++) {
@@ -57,7 +57,7 @@ final class SceneEffects {
             double angle=sphere?i*Math.PI*(3-Math.sqrt(5)):i*2*Math.PI/e.count();
             double dx=r*Math.cos(angle),dz=r*Math.sin(angle);
             if(shape.equals("line")) { dx=0; dz=0; h=e.count()==1?0:2.0*i/(e.count()-1)-1; }
-            player.spawnParticle(type,x+dx*spread,y+h*spread,z+dz*spread,0,dx,h,dz,speed,data);
+            lane.particle(player,type,x+dx*spread,y+h*spread,z+dz*spread,0,dx,h,dz,speed,data);
         }
     }
 }

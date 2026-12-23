@@ -56,6 +56,7 @@ final class TimingMeter {
         show(0,a.start().ms(),a.score().points());
         if(!visible) { player.showBossBar(progress); visible=true; }
     }
+    Component judgment() { return line; }
     void started() { line=Component.empty(); }
     void confirm(String action,long until) {
         confirm=lang.text("item.confirm-"+action);

@@ -70,7 +70,7 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
     }
     record Event(int ms, int[] pos, String block, int rgb, int count, Integer trigger, Integer preview,
                  String on,String particle,String shape,String space,double speed,double spread,
-                 String sound,Float volume,Float pitch,Environment environment,Action action) implements Cue {
+                 String sound,Float volume,Float pitch,Environment environment,Action action,String message) implements Cue {
         boolean relative() { return "player".equals(space); }
     }
     record Action(String type,String effect,int ticks,int amplifier,double[] vector,String item,int amount) {}
@@ -91,10 +91,14 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
             }
             Map<String,BlockData> states=new HashMap<>();
             for(String key:blocks) states.put(key,state(key));
-            for(Event e:chart.events()) if(e.particle()!=null) SceneEffects.particle(e);
+            for(Event e:chart.events()) {
+                if(e.particle()!=null) SceneEffects.particle(e);
+                if(e.action()!=null && PlayerActions.isStock(e.action())) PlayerActions.material(e.action().item());
+            }
             for(Note n:chart.notes()) if(n.condition()!=null && n.condition().block()!=null) {
                 var material=org.bukkit.Material.matchMaterial(n.condition().block());
                 if(material==null || !material.isBlock() || material.isAir()) throw new IllegalArgumentException("Invalid interaction block");
+                if(n.condition().type().equals("place_block")) PlayerActions.material(n.condition().block());
                 states.putIfAbsent(n.condition().block(),material.createBlockData());
             }
             Map<Pos,BlockData> world=new LinkedHashMap<>();

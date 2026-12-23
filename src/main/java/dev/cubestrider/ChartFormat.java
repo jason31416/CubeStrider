@@ -88,7 +88,9 @@ final class ChartFormat {
         }
         for(Event e:c.events()) {
             cue(c,e);
-            int types=(e.block()!=null?1:0)+(e.sound()!=null?1:0)+(e.environment()!=null?1:0)+(e.action()!=null?1:0);
+            int types=(e.block()!=null?1:0)+(e.sound()!=null?1:0)+(e.environment()!=null?1:0)+(e.action()!=null?1:0)+(e.message()!=null?1:0);
+            if(e.message()!=null && (e.message().isBlank() || e.message().length()>512 || e.space()!=null))
+                throw new IOException("Invalid chat message @"+e.ms());
             if(types>1 || types==1 && (e.particle()!=null || e.count()!=0)) throw new IOException("Conflicting event types @"+e.ms());
             if(e.space()!=null && (!Set.of("map","player","note","route").contains(e.space()) || e.block()!=null || e.action()!=null || e.environment()!=null ||
                     (Set.of("note","route").contains(e.space()) && e.trigger()==null))) throw new IOException("Invalid coordinate space @"+e.ms());

@@ -4,16 +4,22 @@ import java.io.IOException;
 import java.util.*;
 import org.bukkit.*;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.*;
 import org.bukkit.util.Vector;
 import static dev.cubestrider.Chart.*;
 
-/** Attempt-local changes only. Inventory stays untouched: building uses virtual stock. */
+/** Attempt-local changes only. Slot 2 mirrors the chart stock for the upcoming placement. */
 final class PlayerActions {
     private static final Set<String> effects=Set.of("levitation","slow_falling","jump_boost","speed","slowness");
     private final Map<PotionEffectType,PotionEffect> applied=new HashMap<>();
     private final Set<String> sounds=new HashSet<>();
-    private final Map<String,Integer> stock=new HashMap<>();
+    private static final NamespacedKey BUILDING=NamespacedKey.fromString("cubestrider:building");
+    private static final int BUILD_SLOT=1;
+    private final Map<Material,Integer> stock=new LinkedHashMap<>();
+    private boolean stockChanged;
+    private int selectedFor=-1;
     private boolean timeChanged,weatherChanged,relative;
     private long previousTime;
     private WeatherType previousWeather;
@@ -41,7 +47,8 @@ final class PlayerActions {
                 stock(e.action());
             }
         }
-        consumeBefore(chart,noteIndex,ms);
+        noteIndex=consumeBefore(chart,noteIndex,ms);
+        syncStock(p,chart,noteIndex);
     }
 
     private int consumeBefore(Chart chart,int index,int ms) {
@@ -67,16 +74,65 @@ final class PlayerActions {
     void sound(Lane lane,Player p,Event e) {
         String sound=e.sound().endsWith(".ogg")?Pack.key(lane.song.id(),e.sound()):e.sound();
         sounds.add(sound);
-        p.playSound(SceneEffects.center(lane,e,p),sound,SoundCategory.BLOCKS,e.volume()==null?1:e.volume(),e.pitch()==null?1:e.pitch());
+        Location center=SceneEffects.center(lane,e,p);
+        float volume=e.volume()==null?1:e.volume(), pitch=e.pitch()==null?1:e.pitch();
+        p.playSound(center,sound,SoundCategory.BLOCKS,volume,pitch);
+        for(Watch w:lane.viewers) w.sound(center,sound,volume,pitch);
     }
 
-    private static boolean isStock(Action a) { return a.type().equals("give") || a.type().equals("take"); }
-    private void stock(Action a) { stock.compute(a.item(),(key,n)->Math.clamp((n==null?0:n)+(a.type().equals("give")?a.amount():-a.amount()),0,64)); }
-    boolean consume(String item) {
-        int n=stock.getOrDefault(item,0);
-        if(n<1) return false;
-        stock.put(item,n-1);
-        return true;
+    static boolean isStock(Action a) { return a.type().equals("give") || a.type().equals("take"); }
+    static Material material(String name) {
+        Material type=Material.matchMaterial(name);
+        if(type==null || !type.isItem() || !type.isBlock() || type.isAir())
+            throw new IllegalArgumentException("Invalid building item "+name);
+        return type;
+    }
+    static boolean isBuildingItem(ItemStack stack) {
+        return stack!=null && stack.hasItemMeta() && stack.getItemMeta().getPersistentDataContainer().has(BUILDING,PersistentDataType.BYTE);
+    }
+    private void stock(Action a) {
+        Material type=material(a.item());
+        int count=stock.getOrDefault(type,0)+(a.type().equals("give")?a.amount():-a.amount());
+        if(count<=0) stock.remove(type);
+        else stock.put(type,Math.min(count,type.getMaxStackSize()));
+        stockChanged=true;
+    }
+    boolean holding(Player p,ItemStack hand,Material type) {
+        return p.getGameMode()==GameMode.SURVIVAL && p.getInventory().getHeldItemSlot()==BUILD_SLOT
+                && isBuildingItem(hand) && hand.getType()==type && stock.containsKey(type);
+    }
+    void consume(String item) {
+        stock.computeIfPresent(material(item),(type,n)->n==1?null:n-1);
+        // Paper shrinks the actual stack after BlockPlaceEvent has returned.
+        stockChanged=true;
+    }
+    void syncStock(Player p,Chart chart,int next) {
+        if(!stockChanged && (stock.size()<2 || next==selectedFor)) return;
+        selectedFor=next;
+        stockChanged=false;
+        var inv=p.getInventory();
+        ItemStack old=inv.getItem(BUILD_SLOT);
+        if(stock.isEmpty()) {
+            if(isBuildingItem(old)) inv.setItem(BUILD_SLOT,null);
+            return;
+        }
+        Material type=stock.keySet().iterator().next();
+        if(stock.size()>1) {
+            for(int i=next;i<chart.notes().size();i++) {
+                var q=chart.notes().get(i).condition();
+                if(q==null || !q.type().equals("place_block")) continue;
+                Material needed=material(q.block());
+                if(stock.containsKey(needed)) { type=needed; break; }
+            }
+        }
+        boolean same=isBuildingItem(old) && old.getType()==type;
+        if(same && old.getAmount()==stock.get(type)) return;
+        var item=new ItemStack(type,stock.get(type));
+        var meta=item.getItemMeta();
+        meta.getPersistentDataContainer().set(BUILDING,PersistentDataType.BYTE,(byte)1);
+        item.setItemMeta(meta);
+        inv.setItem(BUILD_SLOT,item);
+        if(!same && inv.getHeldItemSlot()!=BUILD_SLOT) inv.setHeldItemSlot(BUILD_SLOT);
     }
     void apply(Lane lane,Player p,Event e) {
         Action a=e.action();
@@ -119,5 +175,8 @@ final class PlayerActions {
         for(String sound:sounds) p.stopSound(sound,SoundCategory.BLOCKS);
         sounds.clear();
         stock.clear();
+        stockChanged=false;
+        var inv=p.getInventory();
+        if(isBuildingItem(inv.getItem(BUILD_SLOT))) inv.setItem(BUILD_SLOT,null);
     }
 }

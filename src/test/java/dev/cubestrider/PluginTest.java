@@ -141,6 +141,10 @@ class PluginTest {
         };
         server.addPlayer(p);
         var inv=p.getInventory();
+        p.setGameMode(org.bukkit.GameMode.ADVENTURE);
+        inv.setItem(1,new org.bukkit.inventory.ItemStack(Material.STONE,8));
+        inv.setItem(15,new org.bukkit.inventory.ItemStack(Material.DIRT));
+        inv.setItemInOffHand(new org.bukkit.inventory.ItemStack(Material.SHIELD));
         inv.setItem(0,new org.bukkit.inventory.ItemStack(Material.APPLE,3));
         inv.setItem(8,new org.bukkit.inventory.ItemStack(Material.DIAMOND));
         inv.setHeldItemSlot(6);
@@ -160,6 +164,10 @@ class PluginTest {
         var lane=new Lane(server.getWorld("lobby"),10,song);
         runs.put(p.getUniqueId(),new Run(p,lane,lang,new AudioMix(),score->{}));
         controls.enter(p,lang);
+        assertEquals(org.bukkit.GameMode.SURVIVAL,p.getGameMode());
+        assertFalse(inv.contains(Material.STONE));
+        assertFalse(inv.contains(Material.DIRT));
+        assertTrue(inv.getItemInOffHand().getType().isAir());
         assertEquals(4,inv.getHeldItemSlot());
         assertEquals(Material.ECHO_SHARD,inv.getItem(0).getType());
         assertEquals(Material.RED_DYE,inv.getItem(8).getType());
@@ -183,6 +191,10 @@ class PluginTest {
         controls.interact(press.get(),2400);
         assertEquals("cs leave",commands.getLast());
         controls.restore(p);
+        assertEquals(org.bukkit.GameMode.ADVENTURE,p.getGameMode());
+        assertEquals(8,inv.getItem(1).getAmount());
+        assertEquals(Material.DIRT,inv.getItem(15).getType());
+        assertEquals(Material.SHIELD,inv.getItemInOffHand().getType());
         assertEquals(6,inv.getHeldItemSlot());
         assertEquals(3,inv.getItem(0).getAmount());
         assertEquals(Material.DIAMOND,inv.getItem(8).getType());
@@ -282,9 +294,33 @@ class PluginTest {
             assertTrue(placed.getType().isAir());
             run.jump(origin,t);
             run.tick(t+50);
-            run.interact(base,org.bukkit.block.BlockFace.NORTH,false,t+500);
+            var inv=p.getInventory();
+            assertEquals(1,inv.getHeldItemSlot());
+            var hand=inv.getItemInMainHand();
+            assertEquals(Material.STONE,hand.getType());
+            assertEquals(1,hand.getAmount());
+            assertTrue(PlayerActions.isBuildingItem(hand));
+            assertFalse(run.interact(base,org.bukkit.block.BlockFace.NORTH,false,t+500));
+            inv.setHeldItemSlot(4);
+            assertFalse(run.interact(base,east,false,t+500));
+            inv.setHeldItemSlot(1);
+            inv.setItem(1,new org.bukkit.inventory.ItemStack(Material.STONE));
+            assertFalse(run.interact(base,east,false,t+500));
+            inv.setItem(1,hand);
+            assertTrue(run.interact(base,east,false,t+500));
             assertTrue(placed.getType().isAir());
-            run.interact(base,east,false,t+500);
+            var before=placed.getState();
+            placed.setType(Material.STONE);
+            var event=new org.bukkit.event.block.BlockPlaceEvent(placed,before,base,hand,p,true,org.bukkit.inventory.EquipmentSlot.HAND);
+            assertTrue(run.canPlace(event));
+            event.setCancelled(true);
+            run.placed(event,t+500);
+            assertTrue(run.canPlace(event));
+            event.setCancelled(false);
+            run.placed(event,t+500);
+            assertFalse(run.canPlace(event));
+            run.tick(t+550);
+            assertTrue(inv.getItemInMainHand().getType().isAir());
             assertEquals(Material.STONE,placed.getType());
             if(t==0) assertTrue(run.retry(true));
         }
@@ -293,6 +329,70 @@ class PluginTest {
         p.teleport(origin.clone().add(3,0,0));
         run.tick(3600);
         assertEquals(1000000,score.get());
+        run.stop();
+    }
+    @Test void successivePlacementsRestoreCheckpointStock(@TempDir Path dir) throws Exception {
+        Path demo=Files.createDirectory(dir.resolve("bridge"));
+        Files.copy(worlds.resolve("fixture/0.ogg"),demo.resolve("theme.ogg"));
+        Files.writeString(demo.resolve("chart.json"),"""
+            {"title":"bridge","formatVersion":2,"bpm":100,
+             "notes":[{"ms":0,"pos":[0,0,0],"radius":1,"audio":"theme.ogg"},
+                      {"ms":500,"landing":500,"pos":[0,0,0],"radius":2,"condition":{"type":"place_block","pos":[1,0,0],"block":"stone"}},
+                      {"ms":1000,"landing":900,"pos":[1,0,0],"radius":0.8,"audio":"theme.ogg"},
+                      {"ms":1500,"landing":1500,"pos":[1,0,0],"radius":2,"condition":{"type":"place_block","pos":[2,0,0],"block":"stone"}},
+                      {"ms":1800,"landing":1800,"pos":[1,0,0],"radius":2,"condition":{"type":"place_block","pos":[3,0,0],"block":"stone"}},
+                      {"ms":2200,"landing":2200,"pos":[3,0,0],"radius":0.8}],
+             "events":[{"ms":0,"pos":[0,0,0],"block":"gold_block"},
+                       {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":4}},
+                       {"ms":100,"pos":[0,0,0],"action":{"type":"take","item":"stone","amount":1}}]}
+            """);
+        var song=Chart.load(demo);
+        var lane=new Lane(server.getWorld("lobby"),20,song);
+        while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
+        var p=new PlayerMock(server,"Bridge") {
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+            @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,T data) {}
+        };
+        server.addPlayer(p);
+        var run=new Run(p,lane,lang,new AudioMix(),s->{});
+        assertTrue(run.enter());
+        var inv=p.getInventory();
+        var base=p.getLocation().subtract(0,1,0).getBlock();
+        var east=org.bukkit.block.BlockFace.EAST;
+        java.util.function.BiConsumer<Integer,Integer> build=(offset,time)->{
+            var against=base.getRelative(east,offset);
+            var dest=against.getRelative(east);
+            var hand=inv.getItemInMainHand();
+            assertEquals(3-offset,hand.getAmount());
+            assertTrue(run.interact(against,east,false,time));
+            var before=dest.getState();
+            dest.setType(Material.STONE);
+            run.placed(new org.bukkit.event.block.BlockPlaceEvent(dest,before,against,hand,p,true,org.bukkit.inventory.EquipmentSlot.HAND),time);
+            // Simulate vanilla decrement, then let the next server tick reconcile the slot.
+            hand.setAmount(hand.getAmount()-1);
+            inv.setItem(1,hand.getAmount()==0?null:hand);
+            run.tick(time+50);
+            if(offset<2) assertEquals(2-offset,inv.getItemInMainHand().getAmount());
+        };
+        run.jump(p.getLocation(),0);
+        run.tick(50);
+        assertEquals(4,inv.getItemInMainHand().getAmount());
+        run.tick(100);
+        build.accept(0,500);
+        var checkpoint=lane.spawn(song.chart().notes().get(2));
+        p.teleport(checkpoint);
+        run.ground(checkpoint,900);
+        build.accept(1,1500);
+        assertTrue(run.retry(false));
+        assertEquals(Material.STONE,base.getRelative(east).getType());
+        assertTrue(base.getRelative(east,2).getType().isAir());
+        assertEquals(1,inv.getHeldItemSlot());
+        assertEquals(2,inv.getItemInMainHand().getAmount());
+        run.jump(checkpoint,2000);
+        build.accept(1,2500);
+        build.accept(2,2800);
+        assertTrue(inv.getItemInMainHand().getType().isAir());
         run.stop();
     }
     @Test void actionBarKeepsUpdatingWithActualTiming() {

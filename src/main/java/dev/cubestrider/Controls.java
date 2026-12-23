@@ -18,12 +18,14 @@ import org.bukkit.plugin.java.JavaPlugin;
 /** Only marked items are controls. All player inventory changes are reversible. */
 final class Controls implements Listener {
     private final JavaPlugin plugin;
+    private Watches watches;
+    void watches(Watches value) { watches=value; }
     private final NamespacedKey key;
     private final java.util.function.Consumer<ItemStack> enableUse;
     private final Map<UUID,Run> runs;
     private final Map<UUID,Press> presses=new HashMap<>();
     private final Map<UUID,Slots> slots=new HashMap<>();
-    private record Slots(ItemStack first,ItemStack last,int held) {}
+    private record Slots(ItemStack[] contents,int held,GameMode mode) {}
     private record Press(String action,long until,int generation,boolean released) {}
     Controls(JavaPlugin plugin,Map<UUID,Run> runs) {
         this(plugin,runs,item->item.setData(DataComponentTypes.CONSUMABLE,Consumable.consumable()
@@ -41,17 +43,20 @@ final class Controls implements Listener {
         meta.getPersistentDataContainer().set(key,PersistentDataType.STRING,action);
         item.setItemMeta(meta);
         // An extended use action gives us an actual release packet between clicks.
-        if(!action.equals("select")) enableUse.accept(item);
+        if(action.equals("retry") || action.equals("leave")) enableUse.accept(item);
         return item;
     }
     private String action(ItemStack item) {
         if(item==null || !item.hasItemMeta()) return null;
         return item.getItemMeta().getPersistentDataContainer().get(key,PersistentDataType.STRING);
     }
+    private boolean locked(ItemStack item) {
+        return action(item)!=null || PlayerActions.isBuildingItem(item);
+    }
     private void clear(Player p) {
         var inv=p.getInventory();
-        for(int i=0;i<inv.getSize();i++) if(action(inv.getItem(i))!=null) inv.setItem(i,null);
-        if(action(p.getItemOnCursor())!=null) p.setItemOnCursor(null);
+        for(int i=0;i<inv.getSize();i++) if(locked(inv.getItem(i))) inv.setItem(i,null);
+        if(locked(p.getItemOnCursor())) p.setItemOnCursor(null);
     }
     void lobby(Player p,Lang l,boolean welcome) {
         if(slots.containsKey(p.getUniqueId())) return;
@@ -62,6 +67,13 @@ final class Controls implements Listener {
             var item=inv.getItem(slot);
             if(item!=null && !item.getType().isAir()) continue;
             inv.setItem(slot,make(l,Material.COMPASS,"select"));
+            for(int j=0;j<9;j++) {
+                int other=(5+j)%9;
+                if(inv.getItem(other)==null || inv.getItem(other).getType().isAir()) {
+                    inv.setItem(other,make(l,Material.SPYGLASS,"watch"));
+                    break;
+                }
+            }
             if(welcome) p.sendMessage(l.message("lobby.welcome"));
             return;
         }
@@ -70,12 +82,31 @@ final class Controls implements Listener {
     void enter(Player p,Lang l) {
         var retry=make(l,Material.ECHO_SHARD,"retry");
         var leave=make(l,Material.RED_DYE,"leave");
-        clear(p);
+        reserve(p);
         var inv=p.getInventory();
-        slots.put(p.getUniqueId(),new Slots(inv.getItem(0),inv.getItem(8),inv.getHeldItemSlot()));
         inv.setItem(0,retry);
         inv.setItem(8,leave);
         inv.setHeldItemSlot(4);
+    }
+    void watch(Player p,Lang l) {
+        reserve(p);
+        var inv=p.getInventory();
+        inv.setItem(0,make(l,Material.COMPASS,"near"));
+        inv.setItem(1,make(l,Material.SPYGLASS,"camera"));
+        inv.setItem(4,make(l,Material.PLAYER_HEAD,"watch"));
+        inv.setItem(6,make(l,Material.LIME_DYE,"viewers"));
+        inv.setItem(7,make(l,Material.FEATHER,"speed"));
+        inv.setItem(8,make(l,Material.RED_DYE,"back"));
+        inv.setHeldItemSlot(3);
+    }
+    private void reserve(Player p) {
+        p.closeInventory();
+        clear(p);
+        var inv=p.getInventory();
+        slots.put(p.getUniqueId(),new Slots(inv.getContents(),inv.getHeldItemSlot(),p.getGameMode()));
+        p.setGameMode(GameMode.SURVIVAL);
+        if(p.getGameMode()!=GameMode.SURVIVAL) throw new IllegalStateException("Survival mode required");
+        inv.clear();
     }
     void restore(Player p) {
         clear(p);
@@ -83,8 +114,8 @@ final class Controls implements Listener {
         var old=slots.remove(p.getUniqueId());
         if(old==null) return;
         var inv=p.getInventory();
-        inv.setItem(0,old.first);
-        inv.setItem(8,old.last);
+        p.setGameMode(old.mode);
+        inv.setContents(old.contents);
         inv.setHeldItemSlot(old.held);
     }
     private void cancel(Player p) {
@@ -109,6 +140,11 @@ final class Controls implements Listener {
             if(r==null) p.performCommand("cs");
             return true;
         }
+        if(action.equals("watch")) {
+            if(r==null) p.performCommand("cs watch");
+            return true;
+        }
+        if(watches!=null && watches.control(p,action,now)) return true;
         if(r==null || (r.finished() && !action.equals("leave"))) return true;
         var first=presses.get(id);
         if(first!=null && first.action.equals(action) && first.generation==r.generation() && now<=first.until) {
@@ -128,15 +164,18 @@ final class Controls implements Listener {
                 ?new Press(first.action,first.until,first.generation,true):first);
     }
     @EventHandler public void held(PlayerItemHeldEvent e) { cancel(e.getPlayer()); }
-    @EventHandler public void consume(PlayerItemConsumeEvent e) { if(action(e.getItem())!=null) e.setCancelled(true); }
+    @EventHandler public void consume(PlayerItemConsumeEvent e) { if(locked(e.getItem())) e.setCancelled(true); }
+    @EventHandler public void pickup(org.bukkit.event.entity.EntityPickupItemEvent e) {
+        if(runs.containsKey(e.getEntity().getUniqueId()) || watches!=null && watches.has(e.getEntity())) e.setCancelled(true);
+    }
     @EventHandler public void drop(PlayerDropItemEvent e) {
-        if(action(e.getItemDrop().getItemStack())!=null) e.setCancelled(true);
+        if(locked(e.getItemDrop().getItemStack())) e.setCancelled(true);
     }
     @EventHandler public void swap(PlayerSwapHandItemsEvent e) {
-        if(action(e.getMainHandItem())!=null || action(e.getOffHandItem())!=null) e.setCancelled(true);
+        if(locked(e.getMainHandItem()) || locked(e.getOffHandItem())) e.setCancelled(true);
     }
     @EventHandler public void death(PlayerDeathEvent e) {
-        e.getDrops().removeIf(item->action(item)!=null);
+        e.getDrops().removeIf(this::locked);
     }
     @EventHandler public void click(InventoryClickEvent e) {
         if(!(e.getWhoClicked() instanceof Player p)) return;
@@ -158,13 +197,13 @@ final class Controls implements Listener {
             return;
         }
         var inv=p.getInventory();
-        if(action(e.getCurrentItem())!=null || action(e.getCursor())!=null ||
-                e.getHotbarButton()>=0 && action(inv.getItem(e.getHotbarButton()))!=null ||
-                e.getClick()==ClickType.SWAP_OFFHAND && action(inv.getItemInOffHand())!=null)
+        if(locked(e.getCurrentItem()) || locked(e.getCursor()) ||
+                e.getHotbarButton()>=0 && locked(inv.getItem(e.getHotbarButton())) ||
+                e.getClick()==ClickType.SWAP_OFFHAND && locked(inv.getItemInOffHand()))
             e.setCancelled(true);
     }
     @EventHandler public void drag(InventoryDragEvent e) {
-        if(e.getWhoClicked() instanceof Player p && SongMenu.current(p)!=null || action(e.getOldCursor())!=null ||
-            e.getRawSlots().stream().anyMatch(slot->action(e.getView().getItem(slot))!=null)) e.setCancelled(true);
+        if(e.getWhoClicked() instanceof Player p && SongMenu.current(p)!=null || locked(e.getOldCursor()) ||
+            e.getRawSlots().stream().anyMatch(slot->locked(e.getView().getItem(slot)))) e.setCancelled(true);
     }
 }

@@ -7,9 +7,15 @@ A rhythm parkour minigame for a dedicated Paper 1.21.8 server with Java 21. The 
 1. Run `mvn package`. Put `target/cube-strider-0.9.0.jar` in the server's `plugins/` directory and start Paper. The plugin creates an empty `plugins/CubeStrider/charts/` directory. No songs are bundled or downloaded.
 2. Install a trusted [chart](CHART.md) by placing its ZIP or extracted folder directly in `charts/`. Install only one copy per song ID. Run `/cs reload`. A fresh server can also load charts placed there before startup.
 3. For remote players set `pack-url` in [config.yml](src/main/resources/config.yml) to the publicly reachable HTTP(S) URL and open the download port (default TCP 8127). The default loopback URL is for local play. Each player needs to accept the music pack and turn up Jukebox / Note Blocks.
-4. The first server world is the lobby. Use adventure mode, full hunger, all particles and normal movement speed. Right-click the compass or type `/cs`. Left-click a disc to play or right-click for the leaderboard. Hover over the disc for chart and personal best details. A full hotbar leaves the command available.
+4. The first server world is the lobby. Use adventure mode in the lobby, full hunger, all particles and normal movement speed. Starting a run switches the player to Survival and clears their inventory. Right-click the compass or type `/cs`. Left-click a disc to play or right-click for the leaderboard. Hover over the disc for chart and personal best details. A full hotbar leaves the command available.
 5. Move or jump to start. Turning in place keeps the clock stopped. The grey ring fills before departure, cyan cues takeoff, the smallest gold ring marks landing and the lavender diamond previews the following jump. On slime, release jump and sneak.
-6. Hold the item in slot 1 to retry or slot 9 to abandon the run. Right-click twice within 1.5 seconds, releasing the button between clicks. Changing slots cancels confirmation. The original items and selected slot return on exit, disconnect or orderly shutdown. Use an empty lobby inventory on a dedicated server because the slot backup lives in memory.
+6. Hold the item in slot 1 to retry or slot 9 to abandon the run. Right-click twice within 1.5 seconds, releasing the button between clicks. Changing slots cancels confirmation. For building notes, the game equips a stack in slot 2. Right-click the support face to place a block. The original inventory, selected slot and game mode return on exit, disconnect or orderly shutdown. Use an empty lobby inventory on a dedicated server because this backup lives in memory.
+
+## Watching a run
+
+Right-click the lobby spyglass or use /cs watch. Click a head with either button to start in free flight behind the runner. In flight, click the runner with either mouse button to follow them. Sneak to detach and resume Survival flight. Slot 1 returns to the runner, 2 attaches the camera, 5 opens the live list, 7 toggles other viewers, 8 changes flight speed and 9 leaves.
+
+A viewer shares the live course, effects and judgments. Free flight stays inside fixed route bounds extended by 32 blocks horizontally and 24 vertically. Viewers keep their position and viewing angle when the runner moves or retries. Sneaking out of first person resumes flight at the camera position. The runner cannot see the viewers. On a mid-song join, music starts at the next existing audio clip or retry. Join before the first move to hear the whole song. Watching never records a score.
 
 ## Scoring
 
@@ -40,7 +46,8 @@ Use /cubestrider as an alias for /cs.
 | /cs top [id] | Show the leaderboard |
 | /cs retry | Return to the last checkpoint |
 | /cs restart | Reset the run and all counters |
-| /cs leave | Cancel loading or abandon the run |
+| /cs watch [player] | Browse live runs or join a runner in free flight |
+| /cs leave | Stop watching, cancel loading or abandon the run |
 | /cs volume [music 0-100] | Show or set music volume for the next start or retry |
 | /cs reload [id] | Reload configuration, languages and one or all songs. Requires cubestrider.reload (OP by default) |
 

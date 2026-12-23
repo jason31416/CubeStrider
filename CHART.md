@@ -80,7 +80,10 @@ Supply ms, pos and one operation. Use [0,0,0] where a position is irrelevant.
 | particle | A Bukkit particle requiring no extra data, or minecraft:dust with decimal rgb. Set count to 1–128. Shapes include point, cloud, sphere, ring and vertical line. Use spread and speed for size and motion. The scene budget is 160 particles per player per tick. Events over 150 ms late are skipped for particles and sounds. |
 | sound | A vanilla key such as minecraft:block.glass.break or a local file such as bell.ogg. Volume defaults to 1 and allows 0–4. Pitch defaults to 1 and must be positive and at most 2. |
 | environment | Set time to 0–23999 or weather to clear or rain. Either or both can change throughout a song. |
+| message | Runner-only chat text (1–512 characters). Supports MiniMessage colors, decorations and reset. Use pos [0,0,0] and omit space. |
 | action | Player actions listed below. Run-local effects clear on retry or exit. |
+
+A timed message follows the song clock. For example, `{"ms":3600,"pos":[0,0,0],"trigger":4,"on":"contact","message":"<gold>Hold here until the countdown ends."}` appears on contact if note 4 lands at 3600. Immediate contact messages on a checkpoint also appear on respawn there, before movement. Delayed messages and earlier instructions are not replayed on respawn. Use meta.hint for instructions before the first move.
 
 The default space is map, relative to block centers. For player space use [right,up,forward] from eye position with horizontal facing. Note space offsets the trigger pad surface along map axes. Route space uses that surface with the next jump heading or the last heading at the finish. Both note and route require trigger.
 
@@ -89,13 +92,13 @@ The default space is map, relative to block centers. For player space use [right
 | effect | levitation, slow_falling, jump_boost, speed or slowness. Set ticks to 1–600 and amplifier to 0–10. Existing effects of the same type take priority. |
 | velocity / boost | Set or add vector [x,y,z]. Each component has magnitude at most 3. |
 | teleport | Move to the top of the event block while retaining facing. |
-| give / take | Set item to a block name and amount to 1–64. Virtual stock is capped at 64 per item and independent of real inventory. |
+| give / take | Set item to a placeable block name and amount to 1–64. Each material is capped at one vanilla stack. Slot 2 shows the next needed material in stock. New stacks are auto-selected. |
 
 Place extra assets under assets/namespace/. The plugin reserves assets/cubestrider/sounds.json and the sounds folder in that namespace. The pack-cache directory is safe to rebuild offline.
 
 ## Interactions and checkpoints
 
-Use condition for interaction targets. Required interactions must be completed in order. Use the main hand. For place_block the clicked face must lead to the exact destination. Give matching virtual stock first. Clicks, placement and removal require the player to be within radius of the target pad surface.
+Use condition for interaction targets. Required interactions must be completed in order. Use the main hand. For place_block the clicked face must lead to the exact destination. Give matching blocks before the jump. A successful vanilla placement in the empty target cell consumes one block and resolves the interaction. Use a separate landing note to score the subsequent landing. Use solid supports, allow Survival reach and player clearance, and avoid multi-block placements. Clicks, placement and removal require the player to be within radius of the target pad surface.
 
 ~~~json
 {"ms": 100, "pos": [0,0,0], "action": {"type":"give", "item":"stone", "amount":1}}
@@ -107,7 +110,7 @@ Use condition for interaction targets. Required interactions must be completed i
 
 Use break_block for left-click removal or interact for right-click activation. Both accept an optional block filter. For enter, pos and to describe an inclusive region checked against the player's feet, including airborne positions. Interaction targets cannot be checkpoints.
 
-Retries restore blocks, environment and virtual stock at the checkpoint time. Required edits are treated as completed. Temporary optional edits do not persist across checkpoints. Keep the required path independent of optional actions. Prior impulses, sounds, teleports and effects do not replay. Retrigger necessary effects on checkpoint departure.
+Retries restore blocks, environment and the building stack at the checkpoint time. Required edits are treated as completed. Temporary optional edits do not persist across checkpoints. Keep the required path independent of optional actions. Prior impulses, sounds, teleports and effects do not replay. Retrigger necessary effects on checkpoint departure.
 
 ## Displays
 

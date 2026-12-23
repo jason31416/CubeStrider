@@ -1,5 +1,8 @@
 package dev.cubestrider;
 
+import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.standard.StandardTags;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.*;
 import dev.cubestrider.Chart.Note;
 import org.bukkit.block.data.BlockData;
@@ -13,6 +16,8 @@ final class Lane {
     private final World world;
     private final int z;
     final Timeline timeline;
+    final List<Watch> viewers=new ArrayList<>();
+    private final org.bukkit.util.BoundingBox bounds;
     final StageLights lights;
     final PlayerActions actions=new PlayerActions();
     private final Map<Pos,BlockData> current = new HashMap<>();
@@ -30,6 +35,9 @@ final class Lane {
         timeline=new Timeline(song.chart());
         lights=new StageLights(this);
         z = STRIDE*index;
+        bounds=org.bukkit.util.BoundingBox.of(song.chart().notes().isEmpty()?surface(0,0,0):spawn(song.chart().notes().getFirst()),1,1,1);
+        for(var note:song.chart().notes()) bounds.union(spawn(note));
+        bounds.expand(32,24,32);
         building = song.scene().entrySet().iterator();
         for(var n:song.chart().notes()) if(n.condition()!=null && n.condition().type().endsWith("_block"))
             current.put(Pos.at(n.condition().pos()),null);
@@ -65,6 +73,17 @@ final class Lane {
         revealed.clear();
         changes.clear();
         restoringStart=false;
+    }
+
+    boolean allowsView(Location loc) {
+        return loc.getWorld()==world
+                && loc.getY()>world.getMinHeight() && loc.getY()<world.getMaxHeight()
+                && bounds.contains(loc.getX(),loc.getY(),loc.getZ());
+    }
+
+    void particle(Player runner,Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,Object data) {
+        runner.spawnParticle(type,x,y,z,count,dx,dy,dz,speed,data);
+        for(int i=0;i<viewers.size();i++) viewers.get(i).player.spawnParticle(type,x,y,z,count,dx,dy,dz,speed,data);
     }
 
     Location surface(double x,double y,double localZ) {
@@ -166,6 +185,11 @@ final class Lane {
         current.put(pos,data);
     }
 
+    // Vanilla already wrote this block. Track it for retries without overwriting its orientation.
+    void recordPlacement(Pos pos,BlockData data) {
+        current.put(pos,data);
+    }
+
     boolean at(org.bukkit.block.Block block,int[] pos) {
         return block.getWorld()==world && block.getX()==pos[0] && block.getY()==FLOOR+pos[1] && block.getZ()==z+pos[2];
     }
@@ -175,6 +199,18 @@ final class Lane {
         int[] p={loc.getBlockX(),loc.getBlockY()-FLOOR,loc.getBlockZ()-z};
         for(int i=0;i<3;i++) if(p[i]<Math.min(q.pos()[i],q.to()[i]) || p[i]>Math.max(q.pos()[i],q.to()[i])) return false;
         return true;
+    }
+
+    private static final MiniMessage CHAT=MiniMessage.builder().tags(TagResolver.resolver(
+            StandardTags.color(),StandardTags.decorations(),StandardTags.reset())).build();
+
+    // On retry the clock resumes at departure, after the checkpoint's contact.
+    // Only replay its immediate instructions, never other triggers or earlier cues.
+    void remind(Player player,int checkpoint) {
+        for(Event e:song.chart().events()) {
+            if(e.message()!=null && e.trigger()!=null && e.trigger()==checkpoint && e.signal().equals("contact")
+                    && e.ms()==e.anchor(song.chart().notes())) player.sendMessage(CHAT.deserialize(e.message()));
+        }
     }
 
     private int budget;
@@ -188,6 +224,7 @@ final class Lane {
             if(e.block()!=null) change(Pos.at(e.pos()),song.states().get(e.block()));
             else if(e.environment()!=null) actions.environment(player,e.environment());
             else if(e.action()!=null) actions.apply(this,player,e);
+            else if(e.message()!=null) player.sendMessage(CHAT.deserialize(e.message()));
             else if(ms-due<150) {
                 if(e.sound()!=null) actions.sound(this,player,e);
                 else if(budget>=e.count()) {

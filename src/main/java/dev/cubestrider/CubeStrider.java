@@ -28,7 +28,7 @@ import static dev.cubestrider.Chart.Song;
 
 public class CubeStrider extends JavaPlugin implements Listener {
     private static final String RELOAD_PERMISSION="cubestrider.reload";
-    private record Request(Player player, Song song, UUID pack, long deadline) {}
+    private record Request(Player player, Song song, UUID pack, long deadline, Run target) {}
     private record Loaded(Player player, String path, UUID pack) {}
     private final Map<UUID, Run> runs = new HashMap<>();
     private final Map<UUID,AudioMix> mixes=new HashMap<>();
@@ -47,9 +47,10 @@ public class CubeStrider extends JavaPlugin implements Listener {
     private final Set<Integer> allocated=new HashSet<>();
     private Lang lang,english;
     private Controls controls;
+    private Watches watches;
     private Results results;
     private boolean shuttingDown;
-    private Lang language(CommandSender sender) { return sender instanceof Player?lang:english; }
+    Lang language(CommandSender sender) { return sender instanceof Player?lang:english; }
     private void tell(CommandSender sender,String key) { sender.sendMessage(language(sender).message(key)); }
     private Scores scores;
     private Pack.Downloads downloads;
@@ -105,6 +106,9 @@ public class CubeStrider extends JavaPlugin implements Listener {
         world.setStorm(false);
         world.setTime(12720);
         controls=new Controls(this,runs);
+        watches=new Watches(this,controls);
+        controls.watches(watches);
+        getServer().getPluginManager().registerEvents(watches,this);
         getServer().getPluginManager().registerEvents(controls,this);
         getServer().getPluginManager().registerEvents(this,this);
         for(Player p:getServer().getOnlinePlayers()) if(inLobby(p)) controls.lobby(p,lang,false);
@@ -142,7 +146,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 lang=nextLang;
                 english=nextEnglish;
                 for(Player p:getServer().getOnlinePlayers()) {
-                    if(SongMenu.current(p)!=null) p.closeInventory();
+                    if(SongMenu.current(p)!=null || WatchMenu.current(p)!=null) p.closeInventory();
                     if(inLobby(p)) controls.lobby(p,lang,false);
                 }
                 sender.sendMessage(language(sender).text("reload.done","count",songs.size()));
@@ -168,8 +172,10 @@ public class CubeStrider extends JavaPlugin implements Listener {
         String bind=config.getString("pack-bind","0.0.0.0");
         int port=config.getInt("pack-port",8127);
         boolean rebind=!bind.equals(getConfig().getString("pack-bind","0.0.0.0")) || port!=getConfig().getInt("pack-port",8127);
-        Pack.Downloads replacement=rebind?Pack.serve(bind,port,next.values()):downloads;
-        if(!rebind) downloads.publish(next.values());
+        var published=new ArrayList<>(next.values());
+        for(var run:runs.values()) published.add(run.lane.song);
+        Pack.Downloads replacement=rebind?Pack.serve(bind,port,published):downloads;
+        if(!rebind) downloads.publish(published);
         else {
             downloads.close();
             downloads=replacement;
@@ -187,7 +193,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
         // A live run owns its original Song until leave(). Only stale
         // requests still waiting on a download or a lane must be cancelled.
         for(var request:List.copyOf(loading.values())) {
-            if(rebind || songs.get(request.song.id())!=request.song) cancelStale(request.player);
+            if(rebind || request.target==null && songs.get(request.song.id())!=request.song) cancelStale(request.player);
         }
         for(var id:List.copyOf(preparing.keySet())) {
             Lane lane=preparing.get(id);
@@ -223,6 +229,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 tell(q.player,"pack.timeout");
             }
         }
+        watches.tick(time);
         prepareLanes();
     }
 
@@ -296,14 +303,15 @@ public class CubeStrider extends JavaPlugin implements Listener {
         if(downloads!=null) downloads.close();
         for(UUID id:List.copyOf(loading.keySet())) cancel(id);
         for(UUID id:List.copyOf(preparing.keySet())) cancel(id);
+        if(watches!=null) watches.shutdown();
         for(Run run:List.copyOf(runs.values())) leave(run,true);
         if(controls!=null) for(Player p:getServer().getOnlinePlayers()) {
-            if(SongMenu.current(p)!=null) p.closeInventory();
+            if(SongMenu.current(p)!=null || WatchMenu.current(p)!=null) p.closeInventory();
             controls.restore(p);
         }
         if(scores!=null) try { scores.close(); } catch(SQLException e) { getLogger().warning(e.toString()); }
     }
-    private static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
+    static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
 
     private boolean canPlay(Player p) {
         if(p.isInsideVehicle() || p.isFlying() || p.isGliding() || p.isDead() || p.getGameMode()==GameMode.SPECTATOR || !p.isOnGround()) {
@@ -350,7 +358,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 leave(run,true);
                 run=runs.get(id);
             }
-            if(run!=null || loading.containsKey(id) || preparing.containsKey(id)) {
+            if(run!=null || watches.has(p) || loading.containsKey(id) || preparing.containsKey(id)) {
                 tell(p,"error.busy"); return true;
             }
         }
@@ -362,30 +370,22 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 } catch(SQLException e) { getLogger().warning(e.toString()); tell(p,"error.query"); }
                 catch(NumberFormatException e) { tell(p,"command.usage"); }
             }
+            case "watch" -> {
+                if(run!=null || loading.containsKey(id) || preparing.containsKey(id)) tell(p,"error.busy");
+                else if(args.length==1) watches.menu(p);
+                else if(args.length==2) {
+                    var target=getServer().getPlayerExact(args[1]);
+                    requestWatch(p,target==null?null:runs.get(target.getUniqueId()));
+                } else tell(p,"command.usage");
+            }
             case "volume" -> audioCommand(p,args);
             case "play" -> {
                 if(!canPlay(p)) return true;
-                Loaded old=loaded.get(id);
-                if(old!=null && old.player==p && old.path.equals(song.pack().path())) prepare(p,song);
-                else {
-                    if(old!=null) { loaded.remove(id); p.removeResourcePack(old.pack); }
-                    UUID pack=UUID.randomUUID();
-                    loading.put(id,new Request(p,song,pack,now()+90000));
-                    tell(p,"pack.offer");
-                    try {
-                        var info=ResourcePackInfo.resourcePackInfo(pack,java.net.URI.create(url+song.pack().path()),
-                                HexFormat.of().formatHex(song.pack().hash()));
-                        p.sendResourcePacks(ResourcePackRequest.resourcePackRequest().packs(info).replace(false)
-                                .required(false).prompt(l.text("pack.prompt","song",l.title(song))).build());
-                    } catch(RuntimeException failure) {
-                        loading.remove(id);
-                        getLogger().log(Level.WARNING,"Pack request failed "+id,failure);
-                        tell(p,"pack.failed");
-                    }
-                }
+                requestPack(p,song,null);
             }
             case "leave" -> {
-                boolean active=run!=null || loading.containsKey(id) || preparing.containsKey(id);
+                boolean active=run!=null || loading.containsKey(id) || preparing.containsKey(id) || watches.has(p);
+                if(!watches.leave(p,true)) return true;
                 cancel(id);
                 if(run!=null) leave(run,true);
                 if(!runs.containsKey(id)) tell(p,active?"run.left":"error.idle");
@@ -398,6 +398,49 @@ public class CubeStrider extends JavaPlugin implements Listener {
             default -> tell(p,"command.usage");
         }
         return true;
+    }
+
+    boolean live(Run target) {
+        return target!=null && !target.finished() && target.player.isOnline() && activeRun(target.player)==target;
+    }
+    List<Run> liveRuns() {
+        return runs.values().stream().filter(this::live).sorted(Comparator.comparing(r->r.player.getName())).toList();
+    }
+    void requestWatch(Player p,Run target) {
+        UUID id=p.getUniqueId();
+        if(runs.containsKey(id) || loading.containsKey(id) || preparing.containsKey(id)) { tell(p,"error.busy"); return; }
+        if(!live(target) || target.player==p) { tell(p,"watch.gone"); return; }
+        if(watches.selectCurrent(p,target)) return;
+        if(!watches.leave(p,true)) return;
+        if(!inLobby(p) || p.isInsideVehicle() || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) {
+            tell(p,"error.ground"); return;
+        }
+        requestPack(p,target.lane.song,target);
+    }
+    private void ready(Player p,Song song,Run target) {
+        if(target==null) prepare(p,song);
+        else watches.enter(p,target,mixes.computeIfAbsent(p.getUniqueId(),id->new AudioMix()));
+    }
+    private void requestPack(Player p,Song song,Run target) {
+        UUID id=p.getUniqueId();
+        Loaded old=loaded.get(id);
+        if(old!=null && old.player==p && old.path.equals(song.pack().path())) ready(p,song,target);
+        else {
+            if(old!=null) { loaded.remove(id); p.removeResourcePack(old.pack); }
+            UUID pack=UUID.randomUUID();
+            loading.put(id,new Request(p,song,pack,now()+90000,target));
+            tell(p,"pack.offer");
+            try {
+                var info=ResourcePackInfo.resourcePackInfo(pack,java.net.URI.create(url+song.pack().path()),
+                        HexFormat.of().formatHex(song.pack().hash()));
+                p.sendResourcePacks(ResourcePackRequest.resourcePackRequest().packs(info).replace(false)
+                        .required(false).prompt(lang.text("pack.prompt","song",lang.title(song))).build());
+            } catch(RuntimeException failure) {
+                loading.remove(id);
+                getLogger().log(Level.WARNING,"Pack request failed "+id,failure);
+                tell(p,"pack.failed");
+            }
+        }
     }
 
     private void audioCommand(Player p,String[] args) {
@@ -450,14 +493,24 @@ public class CubeStrider extends JavaPlugin implements Listener {
         Player p=e.getPlayer();
         UUID id=p.getUniqueId();
         Request q=loading.get(id);
-        if(q==null || q.player!=p || !q.pack.equals(e.getID())) return;
+        if(q==null || q.player!=p || !q.pack.equals(e.getID())) {
+            // A previously loaded pack can be discarded after the request completed.
+            Loaded old=loaded.get(id);
+            if(old!=null && old.player==p && old.pack.equals(e.getID())) {
+                switch(e.getStatus()) {
+                    case DISCARDED,FAILED_RELOAD,FAILED_DOWNLOAD,INVALID_URL,DECLINED -> loaded.remove(id);
+                    default -> { }
+                }
+            }
+            return;
+        }
         switch(e.getStatus()) {
             case ACCEPTED,DOWNLOADED -> { return; }
             case SUCCESSFULLY_LOADED -> {
                 loading.remove(id);
                 if(!p.isOnline()) return;
                 loaded.put(id,new Loaded(p,q.song.pack().path(),q.pack));
-                prepare(p,q.song);
+                ready(p,q.song,q.target);
             }
             default -> {
                 loading.remove(id);
@@ -469,8 +522,10 @@ public class CubeStrider extends JavaPlugin implements Listener {
     @Override public List<String> onTabComplete(CommandSender sender,Command cmd,String label,String[] args) {
         if(args.length==2 && args[0].equals("reload") && sender.hasPermission(RELOAD_PERMISSION)) return List.copyOf(songs.keySet());
         if(args.length==2 && (args[0].equals("play") || args[0].equals("top"))) return List.copyOf(songs.keySet());
+        if(args.length==2 && args[0].equalsIgnoreCase("watch")) return liveRuns().stream().map(r->r.player.getName())
+                .filter(name->name.regionMatches(true,0,args[1],0,args[1].length())).toList();
         if(args.length==2 && args[0].equalsIgnoreCase("volume")) return List.of("music");
-        return args.length==1?List.of("play","list","top","retry","restart","leave","volume","reload").stream()
+        return args.length==1?List.of("play","list","top","watch","retry","restart","leave","volume","reload").stream()
                 .filter(s->!s.equals("reload") || sender.hasPermission(RELOAD_PERMISSION))
                 .filter(s->s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList():List.of();
     }
@@ -490,6 +545,11 @@ public class CubeStrider extends JavaPlugin implements Listener {
         UUID id=player.getUniqueId();
         if(runs.get(id)!=run) return;
         if(returning.add(id)) {
+            for(Request q:List.copyOf(loading.values())) if(q.target==run) {
+                cancel(q.player.getUniqueId());
+                tell(q.player,"watch.gone");
+            }
+            watches.end(run);
             try { run.stop(); }
             catch(RuntimeException failure) { getLogger().log(Level.WARNING,"Lane cleanup failed "+id,failure); }
         }
@@ -531,6 +591,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
     }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();
+        watches.leave(e.getPlayer(),false);
         mixes.remove(id);
         loading.remove(id); // The connection is closing, so don't send another pack packet.
         cancel(id);
@@ -539,8 +600,8 @@ public class CubeStrider extends JavaPlugin implements Listener {
         if(run!=null) leave(run,false);
         controls.restore(e.getPlayer());
     }
-    private boolean inLobby(Player p) {
-        return p.getWorld()==getServer().getWorlds().getFirst() && !runs.containsKey(p.getUniqueId());
+    boolean inLobby(Player p) {
+        return p.getWorld()==getServer().getWorlds().getFirst() && !runs.containsKey(p.getUniqueId()) && !watches.has(p);
     }
     @EventHandler public void respawn(PlayerRespawnEvent e) {
         Player p=e.getPlayer();
@@ -555,6 +616,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
         if(inLobby(p)) controls.lobby(p,lang,true);
     }
     @EventHandler public void changeWorld(PlayerChangedWorldEvent e) {
+        if(watches.has(e.getPlayer())) return;
         Run run=runs.get(e.getPlayer().getUniqueId());
         if(run!=null && e.getFrom()==world) leave(run,false);
         else if(run==null && !shuttingDown) {
@@ -563,20 +625,34 @@ public class CubeStrider extends JavaPlugin implements Listener {
         }
     }
     @EventHandler public void damage(EntityDamageEvent e) {
-        if(runs.containsKey(e.getEntity().getUniqueId())) e.setCancelled(true);
+        if(runs.containsKey(e.getEntity().getUniqueId()) || watches.has(e.getEntity())) e.setCancelled(true);
     }
     @EventHandler public void hunger(FoodLevelChangeEvent e) {
-        if(runs.containsKey(e.getEntity().getUniqueId())) e.setCancelled(true);
+        if(runs.containsKey(e.getEntity().getUniqueId()) || watches.has(e.getEntity())) e.setCancelled(true);
     }
     @EventHandler public void breakBlock(BlockBreakEvent e) { if(e.getBlock().getWorld()==world) e.setCancelled(true); }
-    @EventHandler public void placeBlock(BlockPlaceEvent e) { if(e.getBlock().getWorld()==world) e.setCancelled(true); }
+    private Run activeRun(Player p) {
+        UUID id=p.getUniqueId();
+        return returning.contains(id)?null:runs.get(id);
+    }
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void placeBlock(BlockPlaceEvent e) {
+        if(e.getBlock().getWorld()!=world) return;
+        Run run=activeRun(e.getPlayer());
+        if(run==null || !run.canPlace(e)) e.setCancelled(true);
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void placed(BlockPlaceEvent e) {
+        if(e.getBlock().getWorld()!=world) return;
+        Run run=activeRun(e.getPlayer());
+        if(run!=null) run.placed(e,now());
+    }
     @EventHandler public void interact(PlayerInteractEvent e) {
         if(controls.interact(e,now()) || e.getPlayer().getWorld()!=world) return;
+        var run=activeRun(e.getPlayer());
+        if(run!=null && e.getHand()==org.bukkit.inventory.EquipmentSlot.HAND && e.getClickedBlock()!=null
+                && (e.getAction().isRightClick() || e.getAction().isLeftClick())
+                && run.interact(e.getClickedBlock(),e.getBlockFace(),e.getAction().isLeftClick(),now())) return;
         e.setCancelled(true);
-        var id=e.getPlayer().getUniqueId();
-        var run=runs.get(id);
-        if(run==null || returning.contains(id) || e.getHand()!=org.bukkit.inventory.EquipmentSlot.HAND || e.getClickedBlock()==null) return;
-        if(e.getAction().isRightClick() || e.getAction().isLeftClick())
-            run.interact(e.getClickedBlock(),e.getBlockFace(),e.getAction().isLeftClick(),now());
     }
 }

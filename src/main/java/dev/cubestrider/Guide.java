@@ -411,12 +411,12 @@ final class Guide {
         right.normalize(); return new View(eye,forward,right,right.clone().crossProduct(forward).normalize());
     }
     private void dust(Location l,int rgb,float size,int count) {
-        player.spawnParticle(Particle.DUST,l.getX(),l.getY(),l.getZ(),count,0,0,0,0,new Particle.DustOptions(Color.fromRGB(rgb),size));
+        lane.particle(player,Particle.DUST,l.getX(),l.getY(),l.getZ(),count,0,0,0,0,new Particle.DustOptions(Color.fromRGB(rgb),size));
     }
 
     private void dot(Location l,int rgb) {
         // A short lifetime keeps previous ring radii and old route dots from obscuring new cues.
-        player.spawnParticle(Particle.TRAIL,l.getX(),l.getY(),l.getZ(),1,0,0,0,0,
+        lane.particle(player,Particle.TRAIL,l.getX(),l.getY(),l.getZ(),1,0,0,0,0,
                 new Particle.Trail(l.clone(),Color.fromRGB(rgb),3));
     }
 
@@ -467,7 +467,7 @@ final class Guide {
         double phase=stage*Math.PI/WAVE_COUNTS[1];
         for(int i=0;i<count;i++) {
             double angle=phase+i*Math.PI*2/count;
-            player.spawnParticle(Particle.DUST,
+            lane.particle(player,Particle.DUST,
                     wave.center.getX()+radius*Math.cos(angle),y,
                     wave.center.getZ()+radius*Math.sin(angle),
                     1,0,0,0,0,new Particle.DustOptions(Color.fromRGB(MINT),size));
@@ -481,7 +481,7 @@ final class Guide {
     void touch(Chart.Note n) { burst(at(n.pos()),n.checkpoint()?GOLD:CYAN,8); }
 
     private void burst(Location target,int rgb,int count) {
-        player.spawnParticle(Particle.DUST,target.getX(),target.getY()+.35,target.getZ(),count,.36,.20,.36,0,
+        lane.particle(player,Particle.DUST,target.getX(),target.getY()+.35,target.getZ(),count,.36,.20,.36,0,
                 new Particle.DustOptions(Color.fromRGB(rgb),1.18f));
     }
 }

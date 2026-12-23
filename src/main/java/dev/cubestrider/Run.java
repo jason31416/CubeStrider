@@ -3,6 +3,12 @@ package dev.cubestrider;
 import org.bukkit.*;
 import dev.cubestrider.Chart.Note;
 import org.bukkit.entity.Player;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockMultiPlaceEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 import java.util.List;
 import java.util.HashSet;
@@ -43,7 +49,16 @@ final class Run {
         guide=new Guide(lane,p);
     }
 
+    int elapsed(long now) { return attempt.elapsed(now); }
+    Attempt.Score score() { return attempt.score(); }
+    boolean started() { return attempt.running(); }
+    int nextMusic() {
+        var tracks=lane.song.chart().tracks();
+        return audioIndex+1<tracks.size()?tracks.get(audioIndex+1).ms():-1;
+    }
+
     void stop() {
+        for(Watch w:lane.viewers) w.stopSounds();
         lane.lights.clear();
         lane.actions.clear(player);
         timing.hide();
@@ -60,7 +75,9 @@ final class Run {
         player.getInventory().setHeldItemSlot(4);
         attempt.reset(restart,fell);
         lane.seek(attempt.start().ms());
-        return spawn();
+        if(!spawn()) return false;
+        lane.remind(player,attempt.next());
+        return true;
     }
 
     // Lane.prepare has already restored the start blocks across multiple ticks.
@@ -120,6 +137,7 @@ final class Run {
         String sound=Pack.musicKey(lane.song.id(),track);
         sounds.add(sound);
         if(audio.music>0) player.playSound(player,sound,SoundCategory.RECORDS,audio.music/100f,1f);
+        for(Watch w:lane.viewers) w.music(sound);
     }
 
     /** Called for non-teleport movement; rotation-only packets have identical coordinates. */
@@ -204,6 +222,7 @@ final class Run {
     private void finish(long now) {
         finishedAt=now;
         save.accept(attempt.score());
+        for(Watch w:lane.viewers) w.finish();
     }
 
     boolean tick(long now) {
@@ -213,6 +232,7 @@ final class Run {
         if(finishedAt!=-1) {
             timing.show(now,ms,attempt.score().points());
             lane.advance(ms,player);
+            lane.actions.syncStock(player,lane.song.chart(),attempt.next());
             guide.animate(now);
             return lane.song.chart().duration()>0 ? ms<lane.song.chart().duration() : now-finishedAt<2200;
         }
@@ -222,6 +242,7 @@ final class Run {
         if(attempt.running()) {
             syncMusic(ms);
             lane.advance(ms,player);
+            lane.actions.syncStock(player,lane.song.chart(),attempt.next());
             pos=player.getLocation();
             if(attempt.next()<notes.size()) {
                 var q=notes.get(attempt.next()).condition();
@@ -244,25 +265,47 @@ final class Run {
         while(audioIndex+1<tracks.size() && tracks.get(audioIndex+1).ms()<=ms) play(tracks.get(++audioIndex));
     }
 
-    // Adventure-mode interactions use the server's clicked block and face.
-    // Never allow vanilla edits or consume items from the player's inventory.
-    void interact(org.bukkit.block.Block clicked,org.bukkit.block.BlockFace face,boolean left,long now) {
+    private Condition interaction() {
         int i=attempt.next();
-        if(!attempt.running() || finishedAt!=-1 || i>=notes.size()) return;
+        if(!attempt.running() || finishedAt!=-1 || i>=notes.size()) return null;
         Note n=notes.get(i);
-        Condition q=n.condition();
-        if(q==null || q.type().equals("enter") || left!=q.type().equals("break_block")) return;
-        boolean place=q.type().equals("place_block");
-        var block=place?clicked.getRelative(face):clicked;
-        if(!lane.at(block,q.pos()) || !playerNear(n)) return;
-        var data=q.block()==null?null:lane.song.states().get(q.block());
-        if(place) {
-            if(!block.getType().isAir() || !lane.actions.consume(q.block())) return;
-            lane.change(Pos.at(q.pos()),data);
-        } else {
-            if(data!=null && data.getMaterial()!=block.getType()) return;
-            if(left) lane.change(Pos.at(q.pos()),org.bukkit.Material.AIR.createBlockData());
+        return n.condition()!=null && playerNear(n) ? n.condition() : null;
+    }
+
+    // Only a legal placement gets vanilla item use. Other interactions remain chart edits.
+    boolean interact(Block clicked,BlockFace face,boolean left,long now) {
+        Condition q=interaction();
+        if(q==null || q.type().equals("enter") || left!=q.type().equals("break_block")) return false;
+        if(q.type().equals("place_block")) {
+            Block dest=clicked.getRelative(face);
+            return dest.getType().isAir() && lane.at(dest,q.pos()) && holding(q,player.getInventory().getItemInMainHand());
         }
+        if(!lane.at(clicked,q.pos())) return false;
+        if(q.block()!=null && lane.song.states().get(q.block()).getMaterial()!=clicked.getType()) return false;
+        if(left) lane.change(Pos.at(q.pos()),Material.AIR.createBlockData());
+        target(attempt.next(),now);
+        return false;
+    }
+
+    private boolean holding(Condition q,ItemStack item) {
+        return lane.actions.holding(player,item,lane.song.states().get(q.block()).getMaterial());
+    }
+
+    boolean canPlace(BlockPlaceEvent e) {
+        Condition q=interaction();
+        return q!=null && q.type().equals("place_block") && e.getPlayer()==player
+                && e.getHand()==EquipmentSlot.HAND && !(e instanceof BlockMultiPlaceEvent)
+                && e.canBuild() && e.getBlockReplacedState().getType().isAir()
+                && lane.at(e.getBlockPlaced(),q.pos()) && holding(q,e.getItemInHand())
+                && e.getBlockPlaced().getType()==e.getItemInHand().getType();
+    }
+
+    void placed(BlockPlaceEvent e,long now) {
+        if(e.isCancelled() || !canPlace(e)) return;
+        int i=attempt.next();
+        Condition q=notes.get(i).condition();
+        lane.actions.consume(q.block());
+        lane.recordPlacement(Pos.at(q.pos()),e.getBlockPlaced().getBlockData());
         target(i,now);
     }
 
