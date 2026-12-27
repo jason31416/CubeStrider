@@ -6,6 +6,7 @@ import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.*;
 import dev.cubestrider.Chart.Note;
 import org.bukkit.block.data.BlockData;
+import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.util.BoundingBox;
 import java.util.*;
@@ -21,7 +22,7 @@ final class Lane {
     final List<Watch> viewers=new ArrayList<>();
     private final org.bukkit.util.BoundingBox bounds;
     final StageLights lights;
-    final PlayerActions actions=new PlayerActions();
+    final PlayerActions actions;
     private final Map<Pos,BlockData> current = new HashMap<>();
     private final Map<Integer,List<Event>> previews=new HashMap<>();
     private final Set<Event> revealed=new HashSet<>();
@@ -31,6 +32,11 @@ final class Lane {
     private boolean restoringStart;
 
     Lane(World world, int index, Song song) {
+        this(world,index,song,PlayerActions::setPlaceOn);
+    }
+
+    Lane(World world,int index,Song song,java.util.function.BiConsumer<org.bukkit.inventory.ItemStack,Set<Material>> setPlaceOn) {
+        actions=new PlayerActions(this,setPlaceOn);
         this.world = world;
         this.index = index;
         this.song = song;
@@ -187,8 +193,7 @@ final class Lane {
                 if(e.ms()<=ms || !revealed.add(e)) continue;
                 Pos p=Pos.at(e.pos());
                 BlockData data=song.states().get(e.block());
-                set(p,data);
-                current.put(p,data);
+                change(p,data);
             }
         }
     }
@@ -201,12 +206,23 @@ final class Lane {
 
     void change(Pos pos,BlockData data) {
         set(pos,data);
-        current.put(pos,data);
+        recordPlacement(pos,data);
     }
 
     // Vanilla already wrote this block. Track it for retries without overwriting its orientation.
     void recordPlacement(Pos pos,BlockData data) {
         current.put(pos,data);
+        actions.blockChanged(pos);
+    }
+
+    Set<Material> supportMaterials(Pos dest) {
+        var allowed=EnumSet.noneOf(Material.class);
+        for(var face:List.of(BlockFace.DOWN,BlockFace.NORTH,BlockFace.SOUTH,BlockFace.EAST,BlockFace.WEST,BlockFace.UP)) {
+            var pos=new Pos(dest.x()+face.getModX(),dest.y()+face.getModY(),dest.z()+face.getModZ());
+            var data=current.getOrDefault(pos,song.scene().get(pos));
+            if(data!=null && !data.getMaterial().isAir()) allowed.add(data.getMaterial());
+        }
+        return allowed;
     }
 
     boolean at(org.bukkit.block.Block block,int[] pos) {

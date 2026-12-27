@@ -178,7 +178,7 @@ class PluginTest {
         };
         server.addPlayer(p);
         var inv=p.getInventory();
-        p.setGameMode(org.bukkit.GameMode.ADVENTURE);
+        p.setGameMode(org.bukkit.GameMode.SURVIVAL);
         inv.setItem(1,new org.bukkit.inventory.ItemStack(Material.STONE,8));
         inv.setItem(15,new org.bukkit.inventory.ItemStack(Material.DIRT));
         inv.setItemInOffHand(new org.bukkit.inventory.ItemStack(Material.SHIELD));
@@ -201,7 +201,7 @@ class PluginTest {
         var lane=new Lane(server.getWorld("lobby"),10,song);
         runs.put(p.getUniqueId(),new Run(p,lane,lang,new AudioMix(),score->{}));
         controls.enter(p,lang);
-        assertEquals(org.bukkit.GameMode.SURVIVAL,p.getGameMode());
+        assertEquals(org.bukkit.GameMode.ADVENTURE,p.getGameMode());
         assertFalse(inv.contains(Material.STONE));
         assertFalse(inv.contains(Material.DIRT));
         assertTrue(inv.getItemInOffHand().getType().isAir());
@@ -234,7 +234,7 @@ class PluginTest {
         controls.interact(press.get(),2400);
         assertEquals("cs leave",commands.getLast());
         controls.restore(p);
-        assertEquals(org.bukkit.GameMode.ADVENTURE,p.getGameMode());
+        assertEquals(org.bukkit.GameMode.SURVIVAL,p.getGameMode());
         assertEquals(8,inv.getItem(1).getAmount());
         assertEquals(Material.DIRT,inv.getItem(15).getType());
         assertEquals(Material.SHIELD,inv.getItemInOffHand().getType());
@@ -305,6 +305,33 @@ class PluginTest {
         Files.writeString(registry,"");
         assertNull(CubeStrider.archiveStaleArena(arena));
     }
+    @Test void placementSupportsFollowLiveBlocks() {
+        var chart=new com.google.gson.Gson().fromJson("""
+            {"notes":[{"ms":0,"pos":[0,0,0]},
+                      {"ms":600,"landing":600,"pos":[0,0,0],"condition":{"type":"place_block","pos":[1,1,0],"block":"stone"}},
+                      {"ms":900,"landing":900,"pos":[0,0,0],"condition":{"type":"interact","pos":[1,1,1],"block":"gold_block"}}],
+             "events":[{"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}},
+                       {"ms":600,"pos":[1,0,0],"block":"white_concrete"},
+                       {"ms":600,"pos":[1,0,0],"block":"air","trigger":1}]}
+            """,Chart.class);
+        var scene=Map.of(new Chart.Pos(1,1,1),Material.GOLD_BLOCK.createBlockData());
+        var states=Map.of("white_concrete",Material.WHITE_CONCRETE.createBlockData(),"air",Material.AIR.createBlockData());
+        var testSong=new Chart.Song("test",chart,scene,states,song.pack(),"test");
+        var supports=new ArrayList<Set<Material>>();
+        var lane=new Lane(server.getWorld("lobby"),21,testSong,(item,allowed)->supports.add(allowed));
+        var player=server.addPlayer();
+        lane.seek(0);
+        lane.advance(0,player);
+        lane.actions.syncStock(player,chart,1);
+        assertEquals(Set.of(Material.GOLD_BLOCK),supports.getLast());
+        lane.advance(650,player);
+        lane.actions.syncStock(player,chart,1);
+        assertEquals(Set.of(Material.GOLD_BLOCK,Material.WHITE_CONCRETE),supports.getLast());
+        lane.trigger(1,650);
+        lane.advance(650,player);
+        lane.actions.syncStock(player,chart,1);
+        assertEquals(Set.of(Material.GOLD_BLOCK),supports.getLast());
+    }
     @Test void interactionStockAndRetry(@TempDir Path dir) throws Exception {
         Path demo=Files.createDirectory(dir.resolve("demo"));
         Files.copy(worlds.resolve("fixture/0.ogg"),demo.resolve("theme.ogg"));
@@ -314,11 +341,12 @@ class PluginTest {
                       {"ms":500,"landing":500,"pos":[0,0,0],"radius":1,"condition":{"type":"place_block","pos":[1,0,0],"block":"stone"}},
                       {"ms":1000,"landing":1000,"pos":[0,0,0],"radius":1,"condition":{"type":"break_block","pos":[1,0,0],"block":"stone"}},
                       {"ms":1600,"landing":1600,"pos":[3,0,0],"radius":1,"condition":{"type":"enter","pos":[3,1,0],"to":[3,2,0]}}],
-             "events":[{"ms":0,"pos":[0,0,0],"block":"gold_block"},
-                       {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}}]}
+             "events":[{"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}},
+                       {"ms":400,"pos":[0,0,0],"block":"gold_block","preview":1}]}
             """);
         var song=Chart.load(demo);
-        var lane=new Lane(server.getWorld("lobby"),19,song);
+        var supports=new ArrayList<Set<Material>>();
+        var lane=new Lane(server.getWorld("lobby"),19,song,(item,allowed)->supports.add(allowed));
         while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
         var p=new PlayerMock(server,"Builder") {
             @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
@@ -326,6 +354,7 @@ class PluginTest {
             @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,T data) {}
         };
         server.addPlayer(p);
+        p.setGameMode(org.bukkit.GameMode.ADVENTURE);
         var score=new AtomicInteger(-1);
         var run=new Run(p,lane,lang,new AudioMix(),s->score.set(s.points()));
         assertTrue(run.enter());
@@ -335,8 +364,11 @@ class PluginTest {
         var placed=base.getRelative(east);
         for(int t:List.of(0,2000)) {
             assertTrue(placed.getType().isAir());
+            supports.clear();
             run.jump(origin,t);
             run.tick(t+50);
+            assertEquals(Material.GOLD_BLOCK,base.getType());
+            assertEquals(List.of(Set.of(Material.GOLD_BLOCK)),supports);
             var inv=p.getInventory();
             assertEquals(2,inv.getHeldItemSlot());
             var hand=inv.getItemInMainHand();
@@ -390,7 +422,8 @@ class PluginTest {
                        {"ms":100,"pos":[0,0,0],"action":{"type":"take","item":"stone","amount":1}}]}
             """);
         var song=Chart.load(demo);
-        var lane=new Lane(server.getWorld("lobby"),20,song);
+        var supports=new ArrayList<Set<Material>>();
+        var lane=new Lane(server.getWorld("lobby"),20,song,(item,allowed)->supports.add(allowed));
         while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
         var p=new PlayerMock(server,"Bridge") {
             @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
@@ -398,6 +431,7 @@ class PluginTest {
             @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,T data) {}
         };
         server.addPlayer(p);
+        p.setGameMode(org.bukkit.GameMode.ADVENTURE);
         var run=new Run(p,lane,lang,new AudioMix(),s->{});
         assertTrue(run.enter());
         var inv=p.getInventory();
@@ -408,6 +442,7 @@ class PluginTest {
             var dest=against.getRelative(east);
             var hand=inv.getItemInMainHand();
             assertEquals(3-offset,hand.getAmount());
+            assertEquals(Set.of(against.getType()),supports.getLast());
             assertTrue(run.interact(against,east,false,time));
             var before=dest.getState();
             dest.setType(Material.STONE);

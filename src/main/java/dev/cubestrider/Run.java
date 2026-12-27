@@ -332,7 +332,6 @@ final class Run {
         if(attempt.running()) {
             syncMusic(ms);
             lane.advance(ms,player);
-            lane.actions.syncStock(player,lane.song.chart(),attempt.next());
             pos=player.getLocation();
             if(attempt.next()<notes.size()) {
                 var q=notes.get(attempt.next()).condition();
@@ -347,6 +346,7 @@ final class Run {
             if(next>0) lane.preview(next,attempt.elapsed(now));
             guide.draw(attempt.elapsed(now),attempt.running(),now,next);
         }
+        lane.actions.syncStock(player,lane.song.chart(),attempt.next());
         return true;
     }
 
