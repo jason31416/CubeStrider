@@ -10,13 +10,13 @@ import org.bukkit.potion.*;
 import org.bukkit.util.Vector;
 import static dev.cubestrider.Chart.*;
 
-/** Attempt-local changes only. Slot 2 mirrors the chart stock for the upcoming placement. */
+/** Attempt-local changes only. Slot 3 mirrors the chart stock for the upcoming placement. */
 final class PlayerActions {
     private static final Set<String> effects=Set.of("levitation","slow_falling","jump_boost","speed","slowness");
     private final Map<PotionEffectType,PotionEffect> applied=new HashMap<>();
     private final Set<String> sounds=new HashSet<>();
     private static final NamespacedKey BUILDING=NamespacedKey.fromString("cubestrider:building");
-    private static final int BUILD_SLOT=1;
+    private static final int BUILD_SLOT=2;
     private final Map<Material,Integer> stock=new LinkedHashMap<>();
     private boolean stockChanged;
     private int selectedFor=-1;
@@ -35,7 +35,9 @@ final class PlayerActions {
         if(!valid) throw new IOException("Invalid player action "+a.type());
     }
 
-    void restore(Player p,Chart chart,int ms) {
+    void restore(Player p,Chart chart,int ms) { restore(p,chart,ms,true); }
+    Material demoItem() { return stock.isEmpty()?Material.AIR:stock.keySet().iterator().next(); }
+    void restore(Player p,Chart chart,int ms,boolean inventory) {
         environment(p,chart.environment());
         // Reconstruct only authored, persistent changes. No past impulse or sound is replayed.
         int noteIndex=1;
@@ -48,7 +50,7 @@ final class PlayerActions {
             }
         }
         noteIndex=consumeBefore(chart,noteIndex,ms);
-        syncStock(p,chart,noteIndex);
+        if(inventory) syncStock(p,chart,noteIndex);
     }
 
     private int consumeBefore(Chart chart,int index,int ms) {

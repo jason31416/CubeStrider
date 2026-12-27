@@ -43,7 +43,7 @@ final class Controls implements Listener {
         meta.getPersistentDataContainer().set(key,PersistentDataType.STRING,action);
         item.setItemMeta(meta);
         // An extended use action gives us an actual release packet between clicks.
-        if(action.equals("retry") || action.equals("leave")) enableUse.accept(item);
+        if(action.equals("retry") || action.equals("restart") || action.equals("leave")) enableUse.accept(item);
         return item;
     }
     private String action(ItemStack item) {
@@ -81,12 +81,24 @@ final class Controls implements Listener {
     }
     void enter(Player p,Lang l) {
         var retry=make(l,Material.ECHO_SHARD,"retry");
+        var restart=make(l,Material.ORANGE_DYE,"restart");
         var leave=make(l,Material.RED_DYE,"leave");
         reserve(p);
         var inv=p.getInventory();
         inv.setItem(0,retry);
+        inv.setItem(1,restart);
         inv.setItem(8,leave);
         inv.setHeldItemSlot(4);
+    }
+    void demo(Player p,Lang l) {
+        reserve(p);
+        var inv=p.getInventory();
+        inv.setItem(0,make(l,Material.ECHO_SHARD,"replay"));
+        inv.setItem(2,make(l,Material.SPYGLASS,"first"));
+        inv.setItem(4,make(l,Material.COMPASS,"chase"));
+        inv.setItem(6,make(l,Material.CLOCK,"seek"));
+        inv.setItem(8,make(l,Material.RED_DYE,"back"));
+        inv.setHeldItemSlot(3);
     }
     void watch(Player p,Lang l) {
         reserve(p);
@@ -145,6 +157,15 @@ final class Controls implements Listener {
             return true;
         }
         if(watches!=null && watches.control(p,action,now)) return true;
+        if(r!=null && r.demo!=null) {
+            switch(action) {
+                case "replay" -> p.performCommand("cs retry");
+                case "seek" -> p.performCommand("cs seek");
+                case "first","chase" -> p.performCommand("cs view "+action);
+                case "back" -> p.performCommand("cs leave");
+            }
+            return true;
+        }
         if(r==null || (r.finished() && !action.equals("leave"))) return true;
         var first=presses.get(id);
         if(first!=null && first.action.equals(action) && first.generation==r.generation() && now<=first.until) {
@@ -180,15 +201,25 @@ final class Controls implements Listener {
     @EventHandler public void click(InventoryClickEvent e) {
         if(!(e.getWhoClicked() instanceof Player p)) return;
         cancel(p);
+        if(e.getView().getTopInventory().getHolder() instanceof CheckpointMenu cp) {
+            e.setCancelled(true);
+            if(e.getClick()!=ClickType.LEFT) return;
+            int slot=e.getRawSlot();
+            Bukkit.getScheduler().runTask(plugin,()->{
+                if(p.isOnline() && CheckpointMenu.current(p)==cp
+                        && runs.get(p.getUniqueId())==cp.run) cp.click(p,slot);
+            });
+            return;
+        }
         var menu=SongMenu.current(p);
         if(menu!=null) {
             e.setCancelled(true);
-            if(e.getClick()!=ClickType.LEFT && e.getClick()!=ClickType.RIGHT) return;
+            if(e.getClick()!=ClickType.LEFT && e.getClick()!=ClickType.RIGHT && e.getClick()!=ClickType.SHIFT_LEFT) return;
             int slot=e.getRawSlot();
             String song=menu.song(slot);
             int page=menu.navigate(slot);
             if(song==null && page<0) return;
-            String command=song==null?"cs page "+page:(e.isLeftClick()?"cs play ":"cs top ")+song;
+            String command=song==null?"cs page "+page:(e.getClick()==ClickType.SHIFT_LEFT?"cs auto ":e.isLeftClick()?"cs play ":"cs top ")+song;
             Bukkit.getScheduler().runTask(plugin,()->{
                 if(!p.isOnline() || SongMenu.current(p)!=menu) return;
                 p.closeInventory();
@@ -203,7 +234,7 @@ final class Controls implements Listener {
             e.setCancelled(true);
     }
     @EventHandler public void drag(InventoryDragEvent e) {
-        if(e.getWhoClicked() instanceof Player p && SongMenu.current(p)!=null || locked(e.getOldCursor()) ||
+        if(e.getView().getTopInventory().getHolder() instanceof CheckpointMenu || e.getWhoClicked() instanceof Player p && SongMenu.current(p)!=null || locked(e.getOldCursor()) ||
             e.getRawSlots().stream().anyMatch(slot->locked(e.getView().getItem(slot)))) e.setCancelled(true);
     }
 }

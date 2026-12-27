@@ -7,6 +7,7 @@ import org.bukkit.*;
 import dev.cubestrider.Chart.Note;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Player;
+import org.bukkit.util.BoundingBox;
 import java.util.*;
 import static dev.cubestrider.Chart.*;
 
@@ -15,6 +16,7 @@ final class Lane {
     final int index;
     private final World world;
     private final int z;
+    Location demoEye;
     final Timeline timeline;
     final List<Watch> viewers=new ArrayList<>();
     private final org.bukkit.util.BoundingBox bounds;
@@ -100,6 +102,23 @@ final class Lane {
 
     boolean on(Note n, Location loc) {
         return world==loc.getWorld() && n.contains(loc.getX()-.5, loc.getY()-FLOOR-1,loc.getZ()-z-.5);
+    }
+
+    // Paper exposes collision boxes in block-local coordinates. Only the target's
+    // top face can support a landing, even when a neighbouring block is solid.
+    boolean supports(Note note,BoundingBox feet,double y) {
+        int[] p=note.pos();
+        int blockX=p[0],blockY=FLOOR+p[1],blockZ=z+p[2];
+        double epsilon=1e-7;
+        if(Math.abs(y-(blockY+1))>epsilon) return false;
+        var block=world.getBlockAt(blockX,blockY,blockZ);
+        for(var box:block.getCollisionShape().getBoundingBoxes()) {
+            if(Math.abs(box.getMaxY()-1)>epsilon) continue;
+            if(feet.getMaxX()-blockX>box.getMinX()+epsilon && feet.getMinX()-blockX<box.getMaxX()-epsilon
+                    && feet.getMaxZ()-blockZ>box.getMinZ()+epsilon && feet.getMinZ()-blockZ<box.getMaxZ()-epsilon)
+                return true;
+        }
+        return false;
     }
 
     private void set(Pos p,BlockData data) {
@@ -223,7 +242,9 @@ final class Lane {
             if(revealed.remove(e)) return;
             if(e.block()!=null) change(Pos.at(e.pos()),song.states().get(e.block()));
             else if(e.environment()!=null) actions.environment(player,e.environment());
-            else if(e.action()!=null) actions.apply(this,player,e);
+            else if(e.action()!=null) {
+                if(demoEye==null || PlayerActions.isStock(e.action())) actions.apply(this,player,e);
+            }
             else if(e.message()!=null) player.sendMessage(CHAT.deserialize(e.message()));
             else if(ms-due<150) {
                 if(e.sound()!=null) actions.sound(this,player,e);

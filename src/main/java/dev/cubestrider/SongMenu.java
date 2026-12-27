@@ -16,28 +16,48 @@ final class SongMenu implements InventoryHolder {
             Material.MUSIC_DISC_CREATOR,Material.MUSIC_DISC_MALL,Material.MUSIC_DISC_FAR,Material.MUSIC_DISC_WAIT};
     private final Inventory inventory;
     private final Map<Integer,String> ids=new HashMap<>();
-    private final int page,pages;
+    private final int page,pages,shortcut;
 
-    SongMenu(List<Song> songs,int requested,UUID user,Scores scores,Lang lang) throws SQLException {
-        pages=Math.max(1,(songs.size()+PAGE-1)/PAGE);
+    SongMenu(Map<String,Song> catalog,Map<String,String> recommendations,int requested,UUID user,Scores scores,Lang lang) throws SQLException {
+        var featured=recommendations.keySet().stream().map(catalog::get).filter(Objects::nonNull).toList();
+        var others=catalog.values().stream().filter(song->!recommendations.containsKey(song.id())).toList();
+        int featuredPages=Math.ceilDiv(featured.size(),PAGE);
+        int otherPages=Math.ceilDiv(others.size(),PAGE);
+        pages=Math.max(1,featuredPages+otherPages);
         page=Math.clamp(requested,0,pages-1);
-        inventory=Bukkit.createInventory(this,45,lang.text("menu.title"));
+        boolean recommended=page<featuredPages;
+        var songs=recommended?featured:others;
+        int sectionPage=recommended?page:page-featuredPages;
+        inventory=Bukkit.createInventory(this,45,lang.text(recommended?"menu.featured-title":"menu.title"));
+        Material accent=recommended?Material.YELLOW_STAINED_GLASS_PANE:Material.CYAN_STAINED_GLASS_PANE;
         for(int i=0;i<9;i++) {
-            var edge=item(i==4?Material.CYAN_STAINED_GLASS_PANE:Material.GRAY_STAINED_GLASS_PANE,Component.empty());
+            var edge=item(i==4 || recommended && (i==3 || i==5)?accent:Material.GRAY_STAINED_GLASS_PANE,Component.empty());
             inventory.setItem(i,edge);
             inventory.setItem(i+36,edge);
         }
+        shortcut=featured.isEmpty() || others.isEmpty()?-1:recommended?featuredPages:0;
+        if(!featured.isEmpty()) {
+            var lore=new ArrayList<Component>();
+            lore.add(lang.text("menu.section","count",songs.size(),"page",sectionPage+1,"pages",recommended?featuredPages:otherPages));
+            if(shortcut>=0) lore.add(lang.text(recommended?"menu.to-others":"menu.to-featured"));
+            inventory.setItem(4,item(recommended?Material.NETHER_STAR:Material.HEART_OF_THE_SEA,
+                    lang.text(recommended?"menu.featured":"menu.others"),lore.toArray(Component[]::new)));
+        }
         if(songs.isEmpty()) inventory.setItem(22,item(Material.BARRIER,lang.text("menu.empty")));
-        int count=Math.min(PAGE,songs.size()-page*PAGE);
+        int start=sectionPage*PAGE;
+        int count=Math.min(PAGE,songs.size()-start);
         for(int j=0;j<count;j++) {
-            int index=page*PAGE+j;
+            int index=start+j;
             var song=songs.get(index);
             int slot=count<=4?22+(2*j-count+1):10+9*(j/7)+j%7;
+            if(recommended && count>=5 && count<=7) slot=22-count/2+j;
             ids.put(slot,song.id());
             var meta=song.chart().meta();
             var best=scores.best(song.scoreKey(),user);
             var lore=new ArrayList<Component>();
             lore.add(lang.text("menu.info","artist",lang.artist(song),"time",time(length(song))));
+            String description=recommendations.get(song.id());
+            if(description!=null && !description.isBlank()) lore.add(lang.text("menu.description","description",description));
             lore.add(Component.empty());
             if(meta.difficulty()!=null) lore.add(lang.text("menu.difficulty","level",meta.difficulty()));
             if(meta.mapper()!=null) lore.add(lang.text("menu.mapper","mapper",meta.mapper()));
@@ -45,9 +65,13 @@ final class SongMenu implements InventoryHolder {
             lore.add(Component.empty());
             lore.add(lang.text("menu.play"));
             lore.add(lang.text("menu.top"));
+            lore.add(lang.text("menu.auto"));
             Material icon=meta.icon()==null?null:Material.matchMaterial(meta.icon());
             if(icon==null || !icon.isItem() || icon.isAir()) icon=DISCS[index%DISCS.length];
-            inventory.setItem(slot,item(icon,lang.text("menu.song","song",lang.title(song)),lore.toArray(Component[]::new)));
+            var name=lang.text(recommended?"menu.featured-song":"menu.song","song",lang.title(song));
+            var entry=item(icon,name,lore.toArray(Component[]::new));
+            if(recommended) entry.editMeta(m->m.setEnchantmentGlintOverride(true));
+            inventory.setItem(slot,entry);
         }
         if(page>0) inventory.setItem(36,item(Material.ARROW,lang.text("menu.previous")));
         if(page+1<pages) inventory.setItem(44,item(Material.ARROW,lang.text("menu.next")));
@@ -60,6 +84,7 @@ final class SongMenu implements InventoryHolder {
     @Override public Inventory getInventory() { return inventory; }
     String song(int slot) { return ids.get(slot); }
     int navigate(int slot) {
+        if(slot==4) return shortcut;
         if(slot==36 && page>0) return page-1;
         if(slot==44 && page+1<pages) return page+1;
         return -1;

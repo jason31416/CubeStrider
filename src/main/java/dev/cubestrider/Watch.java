@@ -22,7 +22,7 @@ final class Watch {
     private final WeatherType weather;
     private final BossBar bar=BossBar.bossBar(Component.empty(),0,BossBar.Color.BLUE,BossBar.Overlay.PROGRESS);
     private final Set<String> music=new HashSet<>(),effects=new HashSet<>();
-    private int level=1,lastSecond=-1,lastPoints=-1;
+    private int level=1,lastSecond=-1,lastPoints=-1,lastMaximum=-1;
     private static final float[] SPEEDS={.055f,.1f,.19f};
     private boolean attached,detachPending,synced,resyncFlight;
     private int attachDelay;
@@ -65,7 +65,7 @@ final class Watch {
 
     boolean contains(Location pos) { return run.lane.allowsView(pos); }
     private Location viewpoint() {
-        Location base=run.player.getLocation();
+        Location base=run.runnerLocation();
         double yaw=Math.toRadians(base.getYaw());
         for(int i=0;i<8;i++) {
             double angle=yaw+i*Math.PI/4;
@@ -77,10 +77,11 @@ final class Watch {
         return base;
     }
     boolean nearby() {
-        return contains(run.player.getLocation()) && player.teleport(viewpoint()) && !returning && freeFlight();
+        return contains(run.runnerLocation()) && player.teleport(viewpoint()) && !returning && freeFlight();
     }
     boolean freeFlight() {
         attachDelay=0;
+        if(run.demo!=null) run.demo.visibility(player,false);
         attached=detachPending=false;
         if(player.getGameMode()==GameMode.SPECTATOR) player.setSpectatorTarget(null);
         if(player.getGameMode()!=GameMode.SURVIVAL) player.setGameMode(GameMode.SURVIVAL);
@@ -96,8 +97,8 @@ final class Watch {
         player.setFallDistance(0);
     }
     void attach() {
-        if(returning || attached || !contains(run.player.getLocation())) return;
-        if(!contains(player.getLocation()) || player.getLocation().distanceSquared(run.player.getLocation())>32*32) {
+        if(returning || attached || !contains(run.runnerLocation())) return;
+        if(!contains(player.getLocation()) || player.getLocation().distanceSquared(run.runnerLocation())>32*32) {
             if(nearby()) followWhenReady();
             return;
         }
@@ -107,13 +108,18 @@ final class Watch {
         if(player.getGameMode()!=GameMode.SPECTATOR) return;
         resyncFlight=false;
         attached=true;
-        player.setSpectatorTarget(run.player);
-        if(player.getSpectatorTarget()!=run.player) detachPending=true;
+        if(run.demo!=null) run.demo.visibility(player,true);
+        player.setSpectatorTarget(run.camera());
+        if(player.getSpectatorTarget()!=run.camera()) detachPending=true;
         else player.sendMessage(lang.text("watch.attached"));
+    }
+    void beforeSeek() {
+        if(!attached) return;
+        if(freeFlight()) followWhenReady();
     }
     // Paper fires the stop event inside setCamera. Wait for the camera change to finish.
     void detach() { if(attached && !returning) detachPending=true; }
-    boolean allowsCamera(org.bukkit.entity.Entity target) { return attached && target==run.player; }
+    boolean allowsCamera(org.bukkit.entity.Entity target) { return attached && target==run.camera(); }
     void speed(long now) {
         level=(level+1)%SPEEDS.length;
         player.setFlySpeed(SPEEDS[level]);
@@ -141,6 +147,10 @@ final class Watch {
         synced=false;
     }
     void finish() {
+        if(run.demo!=null) {
+            player.sendMessage(lang.text("auto.finished","song",lang.title(run.lane.song)));
+            return;
+        }
         var s=run.score();
         var grade=lang.grade(s);
         player.showTitle(Title.title(lang.text("watch.finished","player",run.player.getName()),
@@ -156,7 +166,7 @@ final class Watch {
         Player runner=run.player;
         if(attachDelay>0 && --attachDelay==0) attach();
         // Detach at the current camera position. Runner movement and rewinds never move a free viewer.
-        if(detachPending || (attached ? player.getGameMode()!=GameMode.SPECTATOR || player.getSpectatorTarget()!=runner
+        if(detachPending || (attached ? player.getGameMode()!=GameMode.SPECTATOR || player.getSpectatorTarget()!=run.camera()
                                      : player.getGameMode()!=GameMode.SURVIVAL)) {
             if(!freeFlight()) return false;
         } else if(resyncFlight && !attached) {
@@ -171,16 +181,18 @@ final class Watch {
         }
         int length=length(run.lane.song),ms=Math.clamp(run.elapsed(now),0,length);
         int points=run.score().points();
+        int maximum=run.maxPoints();
         bar.progress(ms/(float)length);
-        if(lastSecond!=ms/1000 || lastPoints!=points) {
+        if(lastSecond!=ms/1000 || lastPoints!=points || maximum!=lastMaximum) {
             lastPoints=points;
+            lastMaximum=maximum;
             lastSecond=ms/1000;
-            bar.name(lang.text("watch.progress","player",runner.getName(),"song",lang.title(run.lane.song),
-                    "time",time(ms),"length",time(length),"points",number(points)));
+            bar.name(lang.text(run.demo==null?"watch.progress":"auto.progress","player",runner.getName(),"song",lang.title(run.lane.song),
+                    "time",time(ms),"length",time(length),"points",number(points),"maximum",number(maximum)));
         }
         Component line=run.timing.judgment();
         if(now<noticeUntil) line=notice;
-        else if(!run.started()) line=lang.text("watch.waiting");
+        else if(!run.started()) line=lang.text(run.demo==null?"watch.waiting":"auto.ready");
         else if(!synced && mix.music>0 && !run.finished()) {
             int next=run.nextMusic();
             line=lang.text(next<0?"watch.last":"watch.sync","seconds",Math.max(1,(next-ms+999)/1000))
@@ -191,6 +203,7 @@ final class Watch {
     }
     void release() {
         returning=true;
+        if(run.demo!=null) run.demo.visibility(player,false);
         run.lane.viewers.remove(this);
         stopSounds();
         player.hideBossBar(bar);

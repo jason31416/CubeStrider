@@ -24,7 +24,7 @@ final class SceneEffects {
         Location origin;
         double yaw;
         if(e.relative()) {
-            origin=player.getEyeLocation();
+            origin=lane.demoEye==null?player.getEyeLocation():lane.demoEye.clone();
             yaw=Math.toRadians(origin.getYaw());
         } else {
             var notes=lane.song.chart().notes();

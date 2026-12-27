@@ -18,7 +18,7 @@ final class TimingMeter {
     private final Component[] bars=new Component[HALF*2+1];
     private Component line,confirm;
     private long confirmUntil,savedUntil;
-    private int lastSecond=-1,lastPoints=-1;
+    private int lastSecond=-1,lastPoints=-1,lastMaximum=-1;
     private boolean visible;
 
     TimingMeter(Player p,Lang lang,Song song) {
@@ -49,11 +49,13 @@ final class TimingMeter {
         if(d<=.78) return TextColor.lerp((float)((d-.50)/.28),yellow,orange);
         return TextColor.lerp((float)((d-.78)/.22),orange,red);
     }
+    private boolean demo;
+    void demo() { demo=true; }
     void reset(Attempt a) {
-        line=lang.text("run.ready");
+        line=lang.text(demo?"auto.ready":"run.ready");
         confirmUntil=savedUntil=0;
         lastSecond=-1;
-        show(0,a.start().ms(),a.score().points());
+        show(0,a.start().ms(),a.score().points(),a.maxPoints());
         if(!visible) { player.showBossBar(progress); visible=true; }
     }
     Component judgment() { return line; }
@@ -64,28 +66,33 @@ final class TimingMeter {
         player.sendActionBar(confirm);
     }
     void cancel() { confirmUntil=0; }
-    void checkpoint(long now,int ms,int points) {
+    void checkpoint(long now,int ms,int points,int maximum) {
+        if(demo) return;
         savedUntil=now+1300;
-        progress.name(lang.text("run.saved","time",time(ms),"points",number(points)));
+        progress.name(lang.text("run.saved","time",time(ms),"points",number(points),"maximum",number(maximum)));
         progress.color(BossBar.Color.YELLOW);
         lastSecond=-1;
         cancel();
     }
     void judge(Attempt.Result result,int delta,int skipped) {
-        var label=lang.text("meter."+result.name().toLowerCase(Locale.ROOT));
+        String key=result.name().toLowerCase(Locale.ROOT);
+        if(result==Attempt.Result.PERFECT)
+            key=Math.abs(delta)<=Attempt.FULL_CREDIT_MS?"perfect-gold":"perfect-blue";
+        var label=lang.text("meter."+key);
         if(skipped>0 && result!=Attempt.Result.MISS) label=lang.text("meter.skip","result",label);
         int pos=Math.clamp(HALF+Math.round(delta*(float)HALF/Attempt.LIMIT_MS),0,HALF*2);
         line=lang.text("meter.readout","bar",bars[pos],"result",label);
     }
-    void show(long now,int ms,int points) {
+    void show(long now,int ms,int points,int maximum) {
         player.sendActionBar(now<confirmUntil?confirm:line);
         ms=Math.clamp(ms,0,length);
         progress.progress(ms/(float)length);
-        if(now>=savedUntil && (lastSecond!=ms/1000 || points!=lastPoints)) {
+        if(now>=savedUntil && (lastSecond!=ms/1000 || points!=lastPoints || maximum!=lastMaximum)) {
             progress.color(BossBar.Color.BLUE);
-            progress.name(lang.text("run.progress","song",title,"time",time(ms),"length",time(length),"points",number(points)));
+            progress.name(lang.text(demo?"auto.progress":"run.progress","song",title,"time",time(ms),"length",time(length),"points",number(points),"maximum",number(maximum)));
             lastSecond=ms/1000;
             lastPoints=points;
+            lastMaximum=maximum;
         }
     }
     void hide() {

@@ -71,6 +71,7 @@ final class Watches implements Listener {
         try {
             controls.watch(p,l);
             target.player.hidePlayer(plugin,p);
+            if(target.demo!=null) p.hidePlayer(plugin,target.player);
             for(var other:target.lane.viewers) if(other.hideOthers) other.player.hidePlayer(plugin,p);
             if(!w.enter()) { leave(p,true); return; }
         } catch(RuntimeException ex) {
@@ -100,6 +101,7 @@ final class Watches implements Listener {
         }
         if(!watching.remove(p.getUniqueId(),w)) return true;
         w.run.player.showPlayer(plugin,p);
+        if(w.run.demo!=null) p.showPlayer(plugin,w.run.player);
         for(Watch other:w.run.lane.viewers) {
             if(w.hideOthers) p.showPlayer(plugin,other.player);
             if(other.hideOthers) other.player.showPlayer(plugin,p);
@@ -155,7 +157,7 @@ final class Watches implements Listener {
         Watch w=get(p);
         if(w==null) return;
         event.setCancelled(true);
-        if(target==w.run.player) w.attach();
+        if(target==w.run.player || w.run.demo!=null && target==w.run.demo.actor()) w.attach();
     }
     @EventHandler public void attack(PrePlayerAttackEntityEvent e) {
         clickTarget(e.getPlayer(),e.getAttacked(),e);

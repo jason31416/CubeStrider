@@ -9,6 +9,7 @@ import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
 import java.util.List;
 import java.util.HashSet;
@@ -27,17 +28,24 @@ final class Run {
     private final Guide guide;
     private final AudioMix audio;
     final TimingMeter timing;
+    final Lang lang;
+    final Autoplay demo;
     private int generation;
     int generation() { return generation; }
     boolean finished() { return finishedAt!=-1; }
 
     private int lastContact=-1;
+    private Location edgeTakeoff;
     private int audioIndex=-1;
     private long finishedAt=-1;
     private boolean teleportFailed;
     private final Set<String> sounds=new HashSet<>();
 
     Run(Player p,Lane lane,Lang lang,AudioMix audio,Consumer<Attempt.Score> save) {
+        this(p,lane,lang,audio,save,null);
+    }
+    Run(Player p,Lane lane,Lang lang,AudioMix audio,Consumer<Attempt.Score> save,org.bukkit.plugin.Plugin autoplay) {
+        this.lang=lang;
         this.audio=audio;
         player=p;
         home=p.getLocation();
@@ -47,17 +55,25 @@ final class Run {
         notes=lane.song.chart().notes();
         attempt=new Attempt(notes);
         guide=new Guide(lane,p);
+        demo=autoplay==null?null:new Autoplay(this,autoplay);
+        if(demo!=null) timing.demo();
     }
 
     int elapsed(long now) { return attempt.elapsed(now); }
     Attempt.Score score() { return attempt.score(); }
+    int maxPoints() { return attempt.maxPoints(); }
     boolean started() { return attempt.running(); }
     int nextMusic() {
         var tracks=lane.song.chart().tracks();
         return audioIndex+1<tracks.size()?tracks.get(audioIndex+1).ms():-1;
     }
 
+    Location runnerLocation() { return demo==null?player.getLocation():demo.feet(); }
+    org.bukkit.entity.Entity camera() { return demo==null?player:demo.camera(); }
     void stop() {
+        try { stopMedia(); } finally { if(demo!=null) demo.close(); }
+    }
+    void stopMedia() {
         for(Watch w:lane.viewers) w.stopSounds();
         lane.lights.clear();
         lane.actions.clear(player);
@@ -67,7 +83,9 @@ final class Run {
         audioIndex=-1;
     }
 
+    int checkpoint() { return notes.indexOf(attempt.start()); }
     boolean retry(boolean restart) {
+        if(demo!=null) return demo.seek(restart?0:checkpoint(),CubeStrider.now());
         return retry(restart,false);
     }
     private boolean retry(boolean restart,boolean fell) {
@@ -82,11 +100,49 @@ final class Run {
 
     // Lane.prepare has already restored the start blocks across multiple ticks.
     boolean enter() {
+        if(demo!=null) return demo.seek(0,CubeStrider.now());
         attempt.reset(true);
         return spawn();
     }
 
+    void resetDemo(int index) {
+        attempt.demoSeek(index);
+        lane.actions.restore(player,lane.song.chart(),attempt.start().ms(),false);
+        guide.rewind(attempt.start().ms());
+        timing.reset(attempt);
+        lastContact=index;
+        generation++;
+        finishedAt=-1;
+    }
+    void startDemo(long now) {
+        attempt.demoStart(now);
+        startMusic(attempt.start());
+    }
+    int nextTarget() { return attempt.next(); }
+    void demoContact(int index,long now) {
+        Note n=notes.get(index);
+        if(n.landing()!=null) target(index,now);
+        else {
+            attempt.demoTakeoff(index);
+            guide.hit(n,now);
+            timing.judge(Attempt.Result.PERFECT,0,0);
+            if(index==notes.size()-1) finish(now);
+        }
+    }
+    boolean drawDemo(long now,int ms) {
+        syncMusic(ms);
+        lane.advance(ms,player);
+        timing.show(now,ms,attempt.score().points(),attempt.maxPoints());
+        if(finished()) {
+            guide.animate(now);
+            return ms<lane.song.chart().duration() || now-finishedAt<1000;
+        }
+        lane.preview(attempt.next(),ms);
+        guide.draw(ms,true,now,attempt.next());
+        return true;
+    }
     private boolean spawn() {
+        clearEdgeTakeoff();
         teleportFailed=!player.teleport(lane.spawn(attempt.start()));
         if(teleportFailed) return false;
         player.setVelocity(new Vector());
@@ -101,14 +157,20 @@ final class Run {
     }
 
     void jump(Location from,long now) {
-        if(teleportFailed || finishedAt!=-1) return;
+        if(demo!=null || teleportFailed || finishedAt!=-1) return;
         boolean wasRunning=attempt.running();
+        boolean scoresLandings=notes.getLast().landing()!=null;
         if(wasRunning) {
-            land(from,now);
-            if(attempt.running() && lastContact>=0 && lane.on(notes.get(lastContact),from))
+            // Paper's jump event can still reference a move from before the last small descent.
+            Location takeoff=scoresLandings?player.getLocation():from;
+            boolean fromEdge=edgeTakeoff!=null && edgeTakeoff.getWorld()==takeoff.getWorld()
+                    && edgeTakeoff.distanceSquared(takeoff)<1e-12;
+            clearEdgeTakeoff();
+            if(!fromEdge) land(takeoff,now);
+            if(attempt.running() && lastContact>=0 && (fromEdge || lane.on(notes.get(lastContact),takeoff)))
                 lane.jump(lastContact,attempt.elapsed(now),player);
         }
-        if(finishedAt!=-1 || (wasRunning && notes.getLast().landing()!=null)) return;
+        if(finishedAt!=-1 || (wasRunning && scoresLandings)) return;
         for(int i=attempt.next();i<notes.size()-1;i++) {
             Note n=notes.get(i);
             if(lane.on(n,from)) {
@@ -142,10 +204,34 @@ final class Run {
 
     /** Called for non-teleport movement; rotation-only packets have identical coordinates. */
     void moved(Location from,Location to,long now) {
-        if(teleportFailed || finishedAt!=-1 || attempt.running() || from.getWorld()!=to.getWorld()) return;
+        if(demo!=null || teleportFailed || finishedAt!=-1 || from.getWorld()!=to.getWorld()) return;
         double dx=to.getX()-from.getX(),dy=to.getY()-from.getY(),dz=to.getZ()-from.getZ();
-        if(dx*dx+dy*dy+dz*dz<=1e-8) return;
-        if(attempt.startOnMovement(now)) startMusic(attempt.start());
+        if(dx!=0 || dy!=0 || dz!=0) clearEdgeTakeoff();
+        if(!attempt.running() && dx*dx+dy*dy+dz*dz>1e-8 && attempt.startOnMovement(now)) startMusic(attempt.start());
+        if(dy<0 && player.isOnGround()) ground(to,now);
+    }
+
+    void clearEdgeTakeoff() {
+        edgeTakeoff=null;
+    }
+
+    void ground(Location to,long now) {
+        if(demo!=null || finishedAt!=-1 || !attempt.running() || notes.getLast().landing()==null) return;
+        int at=attempt.elapsed(now);
+        int i=touchedPad(to,at,null);
+        if(i>=0) {
+            target(i,now);
+            return;
+        }
+        // Minecraft resolves Y before X/Z. During PlayerMoveEvent Paper restores
+        // the pre-move position, while getFrom() may be an older event sample.
+        var contact=player.getLocation();
+        if(contact.getWorld()!=to.getWorld() || contact.getY()<=to.getY()) return;
+        contact.setY(to.getY());
+        i=touchedPad(contact,at,player.getBoundingBox());
+        if(i<0) return;
+        target(i,now);
+        edgeTakeoff=to.clone();
     }
 
     private void land(Location loc,long now) {
@@ -161,7 +247,7 @@ final class Run {
             return;
         }
         int at=attempt.elapsed(now);
-        int i=touchedPad(loc,at);
+        int i=touchedPad(loc,at,null);
         if(i<0) return;
         target(i,now);
     }
@@ -173,6 +259,7 @@ final class Run {
         int before=attempt.score().miss();
         var result=attempt.land(i,now);
         if(result==Attempt.Result.IGNORED) return;
+        clearEdgeTakeoff();
         lastContact=i;
         if(result!=Attempt.Result.MISS) lane.timeline.signal(i,"hit",at);
         feedback(n,result,now,n.landing(),before);
@@ -182,7 +269,7 @@ final class Run {
 
     private void saved(long now) {
         generation++;
-        timing.checkpoint(now,attempt.start().ms(),attempt.score().points());
+        timing.checkpoint(now,attempt.start().ms(),attempt.score().points(),attempt.maxPoints());
     }
 
     private void feedback(Note n,Attempt.Result result,long now,int due,int before) {
@@ -198,7 +285,7 @@ final class Run {
 
     // A pad can be reused later in the route. Contact belongs to the unresolved
     // occurrence whose scheduled time is closest to the current song position.
-    private int touchedPad(Location loc,int at) {
+    private int touchedPad(Location loc,int at,BoundingBox feet) {
         int candidate=-1;
         long distance=Long.MAX_VALUE;
         for(int i=attempt.next();i<notes.size();i++) {
@@ -210,6 +297,7 @@ final class Run {
             if(!lane.on(n,loc)) continue;
             // Repeated ground packets at A must not consume the return to A in A → B → A.
             if(lastContact>=0 && lastContact<i && java.util.Arrays.equals(n.pos(),notes.get(lastContact).pos())) continue;
+            if(feet!=null && !lane.supports(n,feet,loc.getY())) continue;
             long gap=Math.abs((long)n.landing()-at);
             if(gap<distance) {
                 candidate=i;
@@ -221,16 +309,18 @@ final class Run {
 
     private void finish(long now) {
         finishedAt=now;
-        save.accept(attempt.score());
+        if(demo==null) save.accept(attempt.score());
+        else player.sendMessage(lang.text("auto.finished","song",lang.title(lane.song)));
         for(Watch w:lane.viewers) w.finish();
     }
 
     boolean tick(long now) {
+        if(demo!=null) return demo.tick(now);
         if(teleportFailed) return false;
         Location pos=player.getLocation();
         int ms=attempt.elapsed(now);
         if(finishedAt!=-1) {
-            timing.show(now,ms,attempt.score().points());
+            timing.show(now,ms,attempt.score().points(),attempt.maxPoints());
             lane.advance(ms,player);
             lane.actions.syncStock(player,lane.song.chart(),attempt.next());
             guide.animate(now);
@@ -251,7 +341,7 @@ final class Run {
             if(attempt.running() && finishedAt==-1 && player.isOnGround()) land(pos,now);
             if(teleportFailed) return false;
         }
-        timing.show(now,ms,attempt.score().points());
+        timing.show(now,ms,attempt.score().points(),attempt.maxPoints());
         if(finishedAt==-1) {
             int next=notes.getLast().landing()==null ? -1 : Math.max(lastContact+1,attempt.next());
             if(next>0) lane.preview(next,attempt.elapsed(now));
@@ -267,7 +357,7 @@ final class Run {
 
     private Condition interaction() {
         int i=attempt.next();
-        if(!attempt.running() || finishedAt!=-1 || i>=notes.size()) return null;
+        if(demo!=null || !attempt.running() || finishedAt!=-1 || i>=notes.size()) return null;
         Note n=notes.get(i);
         return n.condition()!=null && playerNear(n) ? n.condition() : null;
     }
@@ -311,9 +401,5 @@ final class Run {
 
     private boolean playerNear(Note n) {
         return lane.spawn(n).distanceSquared(player.getLocation())<=n.radius()*n.radius();
-    }
-
-    void ground(Location to,long now) {
-        if(finishedAt==-1 && attempt.running() && notes.getLast().landing()!=null) land(to,now);
     }
 }

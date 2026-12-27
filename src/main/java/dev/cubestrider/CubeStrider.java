@@ -28,18 +28,21 @@ import static dev.cubestrider.Chart.Song;
 
 public class CubeStrider extends JavaPlugin implements Listener {
     private static final String RELOAD_PERMISSION="cubestrider.reload";
-    private record Request(Player player, Song song, UUID pack, long deadline, Run target) {}
+    private static final String RECOMMEND_PERMISSION="cubestrider.recommend";
+    private record Request(Player player, Song song, UUID pack, long deadline, Run target,boolean demo) {}
     private record Loaded(Player player, String path, UUID pack) {}
+    private record Preparation(Lane lane,boolean demo) {}
     private final Map<UUID, Run> runs = new HashMap<>();
     private final Map<UUID,AudioMix> mixes=new HashMap<>();
     private final Map<UUID, Request> loading = new HashMap<>();
     private final Map<UUID, Loaded> loaded = new HashMap<>();
     private static final long BUILD_NANOS=5_000_000L;
     private static final int BUILD_BLOCKS=3200;
-    private final LinkedHashMap<UUID,Lane> preparing=new LinkedHashMap<>();
+    private final LinkedHashMap<UUID,Preparation> preparing=new LinkedHashMap<>();
     // A cancelled return teleport keeps the lane reserved until leave succeeds.
     private final Set<UUID> returning=new HashSet<>();
     private final Map<String, Song> songs = new TreeMap<>();
+    private Recommendations recommendations;
     private final List<Lane> idle = new ArrayList<>();
     private World world;
     private Path registry;
@@ -66,13 +69,19 @@ public class CubeStrider extends JavaPlugin implements Listener {
         saveDefaultConfig();
         Path data=getDataFolder().toPath();
         try {
-            for(String file:List.of("lang/en_US.yml","lang/zh_CN.yml"))
+            for(String file:List.of("lang/en_US.yml","lang/zh_CN.yml","recommendations.yml"))
                 if(!Files.exists(data.resolve(file))) saveResource(file,false);
             english=Lang.load(data,"en_US");
             lang=Lang.load(data,getConfig().getString("language","zh_CN"));
             for(var chart:ChartSource.scan(data,null,Map.of(),getLogger())) {
                 try { songs.put(chart.id(),chart.resolve(null)); }
                 catch(RuntimeException e) { getLogger().log(Level.WARNING,"Failed to load "+chart.id(),e); }
+            }
+            try {
+                recommendations=Recommendations.load(data);
+                recommendations.warnMissing(songs.keySet(),getLogger());
+            } catch(IOException e) {
+                getLogger().log(Level.WARNING,"Fix recommendations.yml and run /cs reload to enable recommendations",e);
             }
             Path arena=getServer().getWorldContainer().toPath().resolve("cubestrider_sky");
             registry=arena.resolve("cubestrider-lanes.txt");
@@ -125,11 +134,13 @@ public class CubeStrider extends JavaPlugin implements Listener {
         scheduler.runTaskAsynchronously(this,()->{
             var config=new YamlConfiguration();
             Lang nextLang,nextEnglish;
+            Recommendations nextRecommendations;
             List<Chart.Prepared> charts;
             try {
                 config.load(data.resolve("config.yml").toFile());
                 nextLang=Lang.load(data,config.getString("language","zh_CN"));
                 nextEnglish=Lang.load(data,"en_US");
+                nextRecommendations=Recommendations.load(data);
                 if(config.contains("pack-port") && !config.isInt("pack-port")) throw new IOException("pack-port must be an integer");
                 var address=java.net.URI.create(config.getString("pack-url","http://127.0.0.1:8127"));
                 if(address.getHost()==null || !("http".equalsIgnoreCase(address.getScheme()) || "https".equalsIgnoreCase(address.getScheme())))
@@ -145,6 +156,8 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 reloading=false;
                 lang=nextLang;
                 english=nextEnglish;
+                recommendations=nextRecommendations;
+                recommendations.warnMissing(songs.keySet(),getLogger());
                 for(Player p:getServer().getOnlinePlayers()) {
                     if(SongMenu.current(p)!=null || WatchMenu.current(p)!=null) p.closeInventory();
                     if(inLobby(p)) controls.lobby(p,lang,false);
@@ -196,8 +209,8 @@ public class CubeStrider extends JavaPlugin implements Listener {
             if(rebind || request.target==null && songs.get(request.song.id())!=request.song) cancelStale(request.player);
         }
         for(var id:List.copyOf(preparing.keySet())) {
-            Lane lane=preparing.get(id);
-            if(lane!=null && songs.get(lane.song.id())!=lane.song) cancelStale(loaded.get(id).player);
+            Preparation pending=preparing.get(id);
+            if(pending!=null && songs.get(pending.lane.song.id())!=pending.lane.song) cancelStale(loaded.get(id).player);
         }
     }
 
@@ -239,45 +252,56 @@ public class CubeStrider extends JavaPlugin implements Listener {
             if(System.nanoTime()-deadline>=0) break;
             var entry=preparing.firstEntry();
             UUID id=entry.getKey();
-            Lane lane=entry.getValue();
+            Preparation pending=entry.getValue();
+            Lane lane=pending.lane;
             Loaded request=loaded.get(id);
             if(request==null || !request.path.equals(lane.song.pack().path()) || !request.player.isOnline()) {
                 cancel(id);
                 continue;
             }
             // Move to the tail before touching the world, even if a chunk load overruns.
-            preparing.putLast(id,lane);
+            preparing.putLast(id,pending);
             try {
                 if(!lane.prepare(deadline)) continue;
             } catch(RuntimeException failure) {
                 getLogger().log(Level.SEVERE,"Lane preparation failed "+id,failure);
                 // Rebuild from the beginning next time if a block write failed.
-                if(preparing.remove(id,lane)) allocated.remove(lane.index);
+                if(preparing.remove(id,pending)) allocated.remove(lane.index);
                 tell(request.player,"error.course");
                 continue;
             }
             if(System.nanoTime()-deadline>=0) break;
-            if(preparing.get(id)!=lane || loaded.get(id)!=request) continue;
-            enter(request.player,lane);
+            if(preparing.get(id)!=pending || loaded.get(id)!=request) continue;
+            enter(request.player,pending);
             break; // At most one player initialization and teleport per tick.
         }
     }
 
-    private void enter(Player p,Lane lane) {
+    private void enter(Player p,Preparation pending) {
         UUID id=p.getUniqueId();
+        Lane lane=pending.lane;
+        boolean demo=pending.demo;
         try {
             if(!p.isOnline() || !canPlay(p)) return;
             Run run=new Run(p,lane,lang,mixes.computeIfAbsent(id,k->new AudioMix()),
-                    score->results.finish(p,lang,lane.song,score));
+                    score->results.finish(p,lang,lane.song,score),demo?this:null);
             // Keep the reservation visible during synchronous teleport callbacks.
-            if(!preparing.remove(id,lane)) return;
+            if(!preparing.remove(id,pending)) return;
             runs.put(id,run);
+            if(demo) controls.demo(p,lang);
             if(!run.enter()) {
-                leave(run,false);
+                leave(run,p.getWorld()==world);
                 tell(p,"error.course");
                 return;
             }
             if(runs.get(id)!=run) return;
+            if(demo) {
+                p.sendMessage(lang.text("auto.intro","song",lang.title(lane.song),
+                        "first",lang.button("first","view first"),"chase",lang.button("chase","view chase"),
+                        "free",lang.button("free","view free"),"seek",lang.button("seek","seek"),
+                        "retry",lang.button("retry","retry"),"leave",lang.button("leave","leave")));
+                return;
+            }
             controls.enter(p,lang);
             var song=lane.song;
             p.showTitle(net.kyori.adventure.title.Title.title(lang.text("run.title","song",lang.title(song)),
@@ -294,7 +318,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
             if(run!=null && run.lane==lane) leave(run,p.getWorld()==world);
             tell(p,"error.course");
         } finally {
-            if(preparing.remove(id,lane)) release(lane);
+            if(preparing.remove(id,pending)) release(lane);
         }
     }
 
@@ -324,6 +348,18 @@ public class CubeStrider extends JavaPlugin implements Listener {
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args) {
         String action=args.length==0?"select":args[0].toLowerCase(Locale.ROOT);
         Lang l=language(sender);
+        if(action.equals("recommend")) {
+            if(!sender.hasPermission(RECOMMEND_PERMISSION)) tell(sender,"recommend.denied");
+            else if(reloading) tell(sender,"reload.busy");
+            else if(recommendations==null) tell(sender,"recommend.invalid");
+            else try {
+                recommendations.command(sender,l,songs.keySet(),args);
+            } catch(IOException e) {
+                getLogger().log(Level.WARNING,"Failed to save recommendations",e);
+                tell(sender,"recommend.failed");
+            }
+            return true;
+        }
         if(action.equals("reload")) {
             if(!sender.hasPermission(RELOAD_PERMISSION)) tell(sender,"reload.denied");
             else if(args.length>2) tell(sender,"reload.usage");
@@ -331,7 +367,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
             else reloadSongs(sender,args.length==2?args[1]:null);
             return true;
         }
-        if(songs.isEmpty() && Set.of("play","top","list").contains(action)) {
+        if(songs.isEmpty() && Set.of("play","auto","top","list").contains(action)) {
             tell(sender,"menu.empty");
             return true;
         }
@@ -341,7 +377,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
             return true;
         }
         Song song=null;
-        if(action.equals("play") || action.equals("top")) {
+        if(action.equals("play") || action.equals("auto") || action.equals("top")) {
             song=args.length==2?songs.get(args[1]):songs.getOrDefault(defaultSong,songs.values().iterator().next());
             if(args.length>2 || song==null) { tell(sender,"error.song"); return true; }
             if(action.equals("top")) { results.top(sender,l,song); return true; }
@@ -349,9 +385,9 @@ public class CubeStrider extends JavaPlugin implements Listener {
         if(!(sender instanceof Player p)) { tell(sender,"error.player"); return true; }
         UUID id=p.getUniqueId();
         Run run=runs.get(id);
-        if(action.equals("play") || action.equals("select") || action.equals("page")) {
+        if(action.equals("play") || action.equals("auto") || action.equals("select") || action.equals("page")) {
             if(run!=null && run.finished() && !returning.contains(id)) {
-                if(action.equals("play") && run.lane.song==song) {
+                if(action.equals("play") && run.demo==null && run.lane.song==song) {
                     if(!run.retry(true)) leave(run,true);
                     return true;
                 }
@@ -366,7 +402,8 @@ public class CubeStrider extends JavaPlugin implements Listener {
             case "select","page" -> {
                 try {
                     int page=args.length==2?Integer.parseInt(args[1]):0;
-                    p.openInventory(new SongMenu(List.copyOf(songs.values()),page,id,scores,lang).getInventory());
+                    var featured=recommendations==null?Map.<String,String>of():recommendations.entries();
+                    p.openInventory(new SongMenu(songs,featured,page,id,scores,lang).getInventory());
                 } catch(SQLException e) { getLogger().warning(e.toString()); tell(p,"error.query"); }
                 catch(NumberFormatException e) { tell(p,"command.usage"); }
             }
@@ -379,9 +416,24 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 } else tell(p,"command.usage");
             }
             case "volume" -> audioCommand(p,args);
-            case "play" -> {
+            case "play","auto" -> {
                 if(!canPlay(p)) return true;
-                requestPack(p,song,null);
+                requestPack(p,song,null,action.equals("auto"));
+            }
+            case "view","seek" -> {
+                if(run==null || run.demo==null || returning.contains(id)) { tell(p,"auto.idle"); break; }
+                if(action.equals("seek") && args.length==1) {
+                    p.openInventory(new CheckpointMenu(run,0).getInventory());
+                    break;
+                }
+                if(args.length!=2) { tell(p,"auto.usage"); break; }
+                Autoplay.View view=null;
+                int index=-1;
+                try {
+                    if(action.equals("view")) view=Autoplay.View.valueOf(args[1].toUpperCase(Locale.ROOT));
+                    else index=run.demo.checkpoints.get(Integer.parseInt(args[1])-1);
+                } catch(IllegalArgumentException | IndexOutOfBoundsException ex) { tell(p,"auto.usage"); break; }
+                controlDemo(run,view,index);
             }
             case "leave" -> {
                 boolean active=run!=null || loading.containsKey(id) || preparing.containsKey(id) || watches.has(p);
@@ -391,8 +443,9 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 if(!runs.containsKey(id)) tell(p,active?"run.left":"error.idle");
             }
             case "retry","restart" -> {
-                if(run==null || run.finished()) tell(p,"error.idle");
+                if(run==null || run.finished() && run.demo==null) tell(p,"error.idle");
                 else if(returning.contains(id)) tell(p,"error.return");
+                else if(run.demo!=null) controlDemo(run,null,action.equals("restart")?0:run.checkpoint());
                 else if(!run.retry(action.equals("restart"))) leave(run,true);
             }
             default -> tell(p,"command.usage");
@@ -400,6 +453,15 @@ public class CubeStrider extends JavaPlugin implements Listener {
         return true;
     }
 
+    private void controlDemo(Run run,Autoplay.View view,int index) {
+        try {
+            if(view==null?run.demo.seek(index,now()):run.demo.select(view)) return;
+        } catch(RuntimeException failure) {
+            getLogger().log(Level.WARNING,"Autoplay control failed "+run.player.getUniqueId(),failure);
+        }
+        tell(run.player,"error.course");
+        leave(run,true);
+    }
     boolean live(Run target) {
         return target!=null && !target.finished() && target.player.isOnline() && activeRun(target.player)==target;
     }
@@ -415,20 +477,20 @@ public class CubeStrider extends JavaPlugin implements Listener {
         if(!inLobby(p) || p.isInsideVehicle() || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) {
             tell(p,"error.ground"); return;
         }
-        requestPack(p,target.lane.song,target);
+        requestPack(p,target.lane.song,target,false);
     }
-    private void ready(Player p,Song song,Run target) {
-        if(target==null) prepare(p,song);
+    private void ready(Player p,Song song,Run target,boolean demo) {
+        if(target==null) prepare(p,song,demo);
         else watches.enter(p,target,mixes.computeIfAbsent(p.getUniqueId(),id->new AudioMix()));
     }
-    private void requestPack(Player p,Song song,Run target) {
+    private void requestPack(Player p,Song song,Run target,boolean demo) {
         UUID id=p.getUniqueId();
         Loaded old=loaded.get(id);
-        if(old!=null && old.player==p && old.path.equals(song.pack().path())) ready(p,song,target);
+        if(old!=null && old.player==p && old.path.equals(song.pack().path())) ready(p,song,target,demo);
         else {
             if(old!=null) { loaded.remove(id); p.removeResourcePack(old.pack); }
             UUID pack=UUID.randomUUID();
-            loading.put(id,new Request(p,song,pack,now()+90000,target));
+            loading.put(id,new Request(p,song,pack,now()+90000,target,demo));
             tell(p,"pack.offer");
             try {
                 var info=ResourcePackInfo.resourcePackInfo(pack,java.net.URI.create(url+song.pack().path()),
@@ -464,7 +526,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
         return Files.move(arena,arena.resolveSibling(arena.getFileName()+"-backup-"+System.currentTimeMillis()));
     }
 
-    private void prepare(Player p,Song song) {
+    private void prepare(Player p,Song song,boolean demo) {
         Lane lane=idle.stream().filter(l->l.song==song).findFirst().orElse(null);
         if(lane==null) {
             // A saved region belongs to the same chart even if songs are selected in a different order after reboot.
@@ -485,7 +547,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
             lane=new Lane(world,i,song);
         }
         idle.remove(lane);
-        preparing.put(p.getUniqueId(),lane);
+        preparing.put(p.getUniqueId(),new Preparation(lane,demo));
         p.sendActionBar(lang.text("run.loading"));
     }
 
@@ -510,7 +572,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
                 loading.remove(id);
                 if(!p.isOnline()) return;
                 loaded.put(id,new Loaded(p,q.song.pack().path(),q.pack));
-                ready(p,q.song,q.target);
+                ready(p,q.song,q.target,q.demo);
             }
             default -> {
                 loading.remove(id);
@@ -520,19 +582,25 @@ public class CubeStrider extends JavaPlugin implements Listener {
     }
 
     @Override public List<String> onTabComplete(CommandSender sender,Command cmd,String label,String[] args) {
+        if(args.length>=2 && args[0].equalsIgnoreCase("recommend")) {
+            if(!sender.hasPermission(RECOMMEND_PERMISSION) || recommendations==null) return List.of();
+            return recommendations.complete(songs.keySet(),args);
+        }
         if(args.length==2 && args[0].equals("reload") && sender.hasPermission(RELOAD_PERMISSION)) return List.copyOf(songs.keySet());
-        if(args.length==2 && (args[0].equals("play") || args[0].equals("top"))) return List.copyOf(songs.keySet());
+        if(args.length==2 && args[0].equals("view")) return List.of("first","chase","free");
+        if(args.length==2 && (args[0].equals("play") || args[0].equals("auto") || args[0].equals("top"))) return List.copyOf(songs.keySet());
         if(args.length==2 && args[0].equalsIgnoreCase("watch")) return liveRuns().stream().map(r->r.player.getName())
                 .filter(name->name.regionMatches(true,0,args[1],0,args[1].length())).toList();
         if(args.length==2 && args[0].equalsIgnoreCase("volume")) return List.of("music");
-        return args.length==1?List.of("play","list","top","watch","retry","restart","leave","volume","reload").stream()
+        return args.length==1?List.of("play","auto","view","seek","list","top","watch","retry","restart","leave","volume","recommend","reload").stream()
+                .filter(s->!s.equals("recommend") || sender.hasPermission(RECOMMEND_PERMISSION))
                 .filter(s->!s.equals("reload") || sender.hasPermission(RELOAD_PERMISSION))
                 .filter(s->s.startsWith(args[0].toLowerCase(Locale.ROOT))).toList():List.of();
     }
     private void cancel(UUID id) {
         Request q=loading.remove(id);
-        Lane lane=preparing.remove(id);
-        if(lane!=null) release(lane);
+        Preparation pending=preparing.remove(id);
+        if(pending!=null) release(pending.lane);
         if(q!=null && q.player.isOnline()) q.player.removeResourcePack(q.pack);
     }
     private void release(Lane lane) {
@@ -570,6 +638,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
         if(runs.remove(id,run)) {
             returning.remove(id);
             controls.restore(player);
+            if(run.demo!=null) run.demo.restore();
             release(run.lane);
             if(!shuttingDown && player.isOnline() && inLobby(player)) controls.lobby(player,lang,false);
         }
@@ -582,12 +651,13 @@ public class CubeStrider extends JavaPlugin implements Listener {
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void move(PlayerMoveEvent e) {
         if(e instanceof PlayerTeleportEvent) return;
-        Run run=runs.get(e.getPlayer().getUniqueId());
-        if(run==null || returning.contains(e.getPlayer().getUniqueId())) return;
-        long now=now();
-        run.moved(e.getFrom(),e.getTo(),now);
-        if(e.getTo().getY()>=e.getFrom().getY()) return;
-        if(e.getPlayer().isOnGround()) run.ground(e.getTo(),now);
+        Run run=activeRun(e.getPlayer());
+        if(run!=null) run.moved(e.getFrom(),e.getTo(),now());
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void teleport(PlayerTeleportEvent e) {
+        Run run=activeRun(e.getPlayer());
+        if(run!=null) run.clearEdgeTakeoff();
     }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();
@@ -626,6 +696,34 @@ public class CubeStrider extends JavaPlugin implements Listener {
     }
     @EventHandler public void damage(EntityDamageEvent e) {
         if(runs.containsKey(e.getEntity().getUniqueId()) || watches.has(e.getEntity())) e.setCancelled(true);
+    }
+    @EventHandler public void camera(com.destroystokyo.paper.event.player.PlayerStartSpectatingEntityEvent e) {
+        Run run=activeRun(e.getPlayer());
+        if(run!=null && run.demo!=null && !run.demo.allows(e.getNewSpectatorTarget())) e.setCancelled(true);
+    }
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void demoMove(PlayerMoveEvent e) {
+        Run run=activeRun(e.getPlayer());
+        if(run==null || run.demo==null || run.lane.allowsView(e.getTo())) return;
+        e.setCancelled(true);
+        if(!(e instanceof PlayerTeleportEvent) && run.demo.view()==Autoplay.View.FREE && !e.getPlayer().isFlying()) {
+            e.getPlayer().setAllowFlight(true);
+            e.getPlayer().setFlying(true);
+            e.getPlayer().setFallDistance(0);
+        }
+    }
+    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
+    public void demoTeleport(PlayerTeleportEvent e) { demoMove(e); }
+    @EventHandler public void demoInteract(PlayerInteractEntityEvent e) {
+        Run run=activeRun(e.getPlayer());
+        if(run!=null && run.demo!=null) e.setCancelled(true);
+    }
+    @EventHandler public void demoInteractAt(PlayerInteractAtEntityEvent e) { demoInteract(e); }
+    @EventHandler public void demoAttack(org.bukkit.event.entity.EntityDamageByEntityEvent e) {
+        if(e.getDamager() instanceof Player p) {
+            Run run=activeRun(p);
+            if(run!=null && run.demo!=null) e.setCancelled(true);
+        }
     }
     @EventHandler public void hunger(FoodLevelChangeEvent e) {
         if(runs.containsKey(e.getEntity().getUniqueId()) || watches.has(e.getEntity())) e.setCancelled(true);

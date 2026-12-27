@@ -55,6 +55,44 @@ class AttemptTest {
         a.reset(true);
         assertEquals(new Attempt.Score(0,0,0,0,0,0,0,0),a.score());
     }
+    @Test void fallAtOpeningCheckpointDoesNotCountAsDeath() {
+        var a=route();
+        a.reset(false,true);
+        assertEquals(0,a.score().deaths());
+        assertEquals(0,a.score().retries());
+        a.startOnMovement(0);
+        assertEquals(PERFECT,a.land(1,1200));
+        a.reset(false,true);
+        assertEquals(0,a.score().deaths());
+        assertEquals(0,a.score().retries());
+        assertEquals(0,a.score().points());
+        a.startOnMovement(5000);
+        assertEquals(PERFECT,a.land(1,6200));
+        assertEquals(PERFECT,a.land(2,7400));
+        a.reset(false,true);
+        assertEquals(1,a.score().deaths());
+    }
+    @Test void maximumPointsFollowsResolvedRequiredTargets() {
+        var a=route();
+        assertEquals(0,a.maxPoints());
+        a.startOnMovement(0);
+        assertEquals(PERFECT,a.land(1,1200));
+        assertEquals(200000,a.maxPoints());
+        assertEquals(PERFECT,a.land(2,2400));
+        assertEquals(LATE,a.land(3,4250));
+        assertEquals(500000,a.score().points());
+        assertEquals(600000,a.maxPoints());
+        a.reset(false,true);
+        assertEquals(400000,a.score().points());
+        assertEquals(400000,a.maxPoints());
+        a.startOnMovement(50000);
+        assertEquals(PERFECT,a.land(3,51200));
+        assertEquals(600000,a.maxPoints());
+        assertEquals(PERFECT,a.land(5,53600));
+        assertEquals(1,a.score().miss());
+        assertEquals(800000,a.score().points());
+        assertEquals(1000000,a.maxPoints());
+    }
     @Test void badCheckpointContactCommitsAndCannotBeRescored() {
         var a=route();
         a.startOnMovement(0);

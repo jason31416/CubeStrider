@@ -8,6 +8,9 @@ commands:
     description: Open song selection or manage a run
     usage: /cs
 permissions:
+  cubestrider.recommend:
+    description: Manage recommended songs
+    default: op
   cubestrider.reload:
     description: Reload configuration, translations and songs
     default: op

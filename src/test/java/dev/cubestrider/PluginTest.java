@@ -8,7 +8,11 @@ import org.bukkit.Location;
 import org.bukkit.SoundCategory;
 import org.bukkit.Particle;
 import org.bukkit.entity.Entity;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.VoxelShape;
+import org.mockbukkit.mockbukkit.block.BlockMock;
 import org.mockbukkit.mockbukkit.entity.PlayerMock;
+import org.mockbukkit.mockbukkit.world.WorldMock;
 import java.nio.file.*;
 import java.net.*;
 import java.util.*;
@@ -50,6 +54,31 @@ class PluginTest {
             assertEquals(score,scores.best(song.scoreKey(),player.getUniqueId()));
         }
     }
+    @Test void recommendationsStartOnSeparatePages(@TempDir Path temp) throws Exception {
+        var catalog=new TreeMap<String,Chart.Song>();
+        var picks=new LinkedHashMap<String,String>();
+        picks.put("unavailable","");
+        for(int i=0;i<24;i++) {
+            String id="song"+i;
+            catalog.put(id,new Chart.Song(id,song.chart(),Map.of(),Map.of(),song.pack(),id));
+            if(i>=2) picks.put(id,"Pick "+i);
+        }
+        try(var scores=new Scores(temp.resolve("records.sqlite"))) {
+            var user=UUID.randomUUID();
+            var first=new SongMenu(catalog,picks,0,user,scores,lang);
+            assertEquals("song2",first.song(10));
+            assertEquals("song22",first.song(34));
+            assertEquals(2,first.navigate(4));
+            var second=new SongMenu(catalog,picks,first.navigate(44),user,scores,lang);
+            assertEquals("song23",second.song(22));
+            assertEquals(1,java.util.stream.IntStream.range(0,45).filter(i->second.song(i)!=null).count());
+            var last=new SongMenu(catalog,picks,second.navigate(44),user,scores,lang);
+            assertEquals("song0",last.song(21));
+            assertEquals("song1",last.song(23));
+            assertEquals(0,last.navigate(4));
+            assertEquals(-1,last.navigate(44));
+        }
+    }
     @Test void loadPluginAndReloadCharts() throws Exception {
         var config=new org.bukkit.configuration.file.YamlConfiguration();
         config.set("language","en_US");
@@ -65,6 +94,8 @@ class PluginTest {
         while(user.nextMessage()!=null) {}
         assertTrue(plugin.onCommand(user,command,"cs",reload));
         assertTrue(user.nextMessage().contains("Missing reload permission"));
+        plugin.onCommand(user,command,"cs",new String[]{"recommend","clear"});
+        assertTrue(user.nextMessage().contains("Missing recommendation permission"));
         user.setOp(true);
         assertTrue(plugin.onTabComplete(user,command,"cs",new String[]{"rel"}).contains("reload"));
         assertTrue(plugin.onCommand(user,command,"cs",new String[0]));
@@ -99,8 +130,14 @@ class PluginTest {
         assertEquals("fixture",plugin.getConfig().getString("default-song"));
         String[] play={"play",""};
         assertTrue(plugin.onTabComplete(user,command,"cs",play).contains("fixture"));
+        plugin.onCommand(user,command,"cs",new String[]{"recommend","add","fixture","Start","here"});
+        assertTrue(user.nextMessage().contains("Recommended fixture"));
+        assertEquals(Map.of("fixture","Start here"),Recommendations.load(data).entries());
+        assertTrue(plugin.onTabComplete(user,command,"cs",new String[]{"recommend","add",""}).isEmpty());
         plugin.onCommand(user,command,"cs",new String[0]);
         menu=SongMenu.current(user);
+        assertEquals(Material.NETHER_STAR,menu.getInventory().getItem(4).getType());
+        assertEquals(-1,menu.navigate(4));
         assertEquals("fixture",menu.song(22));
         assertEquals(Material.DIAMOND,menu.getInventory().getItem(22).getType());
         assertTrue(menu.getInventory().getItem(22).getItemMeta().hasLore());
@@ -170,6 +207,7 @@ class PluginTest {
         assertTrue(inv.getItemInOffHand().getType().isAir());
         assertEquals(4,inv.getHeldItemSlot());
         assertEquals(Material.ECHO_SHARD,inv.getItem(0).getType());
+        assertEquals(Material.ORANGE_DYE,inv.getItem(1).getType());
         assertEquals(Material.RED_DYE,inv.getItem(8).getType());
         inv.setHeldItemSlot(0);
         controls.interact(press.get(),100);
@@ -178,15 +216,20 @@ class PluginTest {
         controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),3));
         controls.interact(press.get(),500);
         assertEquals(List.of("cs","cs retry"),commands);
+        inv.setHeldItemSlot(1);
+        controls.interact(press.get(),510);
+        controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),1));
+        controls.interact(press.get(),515);
+        assertEquals(List.of("cs","cs retry","cs restart"),commands);
         inv.setHeldItemSlot(8);
         controls.interact(press.get(),520);
         controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),1));
         controls.held(new org.bukkit.event.player.PlayerItemHeldEvent(p,8,7));
         controls.interact(press.get(),600);
-        assertEquals(2,commands.size());
+        assertEquals(3,commands.size());
         controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),2));
         controls.interact(press.get(),2200);
-        assertEquals(2,commands.size());
+        assertEquals(3,commands.size());
         controls.release(new io.papermc.paper.event.player.PlayerStopUsingItemEvent(p,inv.getItemInMainHand(),2));
         controls.interact(press.get(),2400);
         assertEquals("cs leave",commands.getLast());
@@ -295,7 +338,7 @@ class PluginTest {
             run.jump(origin,t);
             run.tick(t+50);
             var inv=p.getInventory();
-            assertEquals(1,inv.getHeldItemSlot());
+            assertEquals(2,inv.getHeldItemSlot());
             var hand=inv.getItemInMainHand();
             assertEquals(Material.STONE,hand.getType());
             assertEquals(1,hand.getAmount());
@@ -303,10 +346,10 @@ class PluginTest {
             assertFalse(run.interact(base,org.bukkit.block.BlockFace.NORTH,false,t+500));
             inv.setHeldItemSlot(4);
             assertFalse(run.interact(base,east,false,t+500));
-            inv.setHeldItemSlot(1);
-            inv.setItem(1,new org.bukkit.inventory.ItemStack(Material.STONE));
+            inv.setHeldItemSlot(2);
+            inv.setItem(2,new org.bukkit.inventory.ItemStack(Material.STONE));
             assertFalse(run.interact(base,east,false,t+500));
-            inv.setItem(1,hand);
+            inv.setItem(2,hand);
             assertTrue(run.interact(base,east,false,t+500));
             assertTrue(placed.getType().isAir());
             var before=placed.getState();
@@ -371,7 +414,7 @@ class PluginTest {
             run.placed(new org.bukkit.event.block.BlockPlaceEvent(dest,before,against,hand,p,true,org.bukkit.inventory.EquipmentSlot.HAND),time);
             // Simulate vanilla decrement, then let the next server tick reconcile the slot.
             hand.setAmount(hand.getAmount()-1);
-            inv.setItem(1,hand.getAmount()==0?null:hand);
+            inv.setItem(2,hand.getAmount()==0?null:hand);
             run.tick(time+50);
             if(offset<2) assertEquals(2-offset,inv.getItemInMainHand().getAmount());
         };
@@ -387,7 +430,7 @@ class PluginTest {
         assertTrue(run.retry(false));
         assertEquals(Material.STONE,base.getRelative(east).getType());
         assertTrue(base.getRelative(east,2).getType().isAir());
-        assertEquals(1,inv.getHeldItemSlot());
+        assertEquals(2,inv.getHeldItemSlot());
         assertEquals(2,inv.getItemInMainHand().getAmount());
         run.jump(checkpoint,2000);
         build.accept(1,2500);
@@ -446,6 +489,133 @@ class PluginTest {
         assertEquals(lane.spawn(notes.get(1)),player.getLocation());
         run.stop();
     }
+    @Test void quickJumpFromPadEdgeUsesActualPositionForLanding() {
+        var player=new PlayerMock(server,"EdgeJump") {
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+        };
+        server.addPlayer(player);
+        var notes=song.chart().notes();
+        var lane=new Lane(server.getWorld("lobby"),14,song);
+        var run=new Run(player,lane,lang,new AudioMix(),score->{});
+        assertTrue(run.enter());
+        long origin=750000;
+        run.jump(player.getLocation(),origin);
+
+        var pad=notes.get(1);
+        var edge=lane.spawn(pad).add(.78,0,0);
+        var previousMove=edge.clone().add(.03,.04,0);
+        assertTrue(lane.on(pad,edge));
+        assertFalse(lane.on(pad,previousMove));
+        player.teleport(edge);
+
+        long takeoff=origin+pad.landing()+50;
+        run.jump(previousMove,takeoff);
+        assertEquals(1,run.score().perfect(),"the takeoff callback should recover the unsampled landing");
+        run.ground(edge,takeoff);
+        var next=notes.get(2);
+        run.ground(lane.spawn(next),origin+next.landing());
+        assertEquals(2,run.score().perfect());
+        assertEquals(0,run.score().miss());
+        run.stop();
+    }
+    @Test void edgeLandingUsesFootprintBeforeHorizontalMotion() {
+        // MockBukkit does not implement Block.getCollisionShape().
+        var world=new WorldMock(Material.AIR,-64,320,64) {
+            final BlockMock pad=new BlockMock(Material.STONE,new Location(this,4,Chart.FLOOR,0)) {
+                @Override public VoxelShape getCollisionShape() {
+                    return new VoxelShape() {
+                        @Override public Collection<BoundingBox> getBoundingBoxes() {
+                            return getType().isAir()?List.of():List.of(new BoundingBox(0,0,0,1,1,1));
+                        }
+                        @Override public boolean overlaps(BoundingBox box) {
+                            return getBoundingBoxes().stream().anyMatch(box::overlaps);
+                        }
+                    };
+                }
+            };
+            @Override public BlockMock getBlockAt(int x,int y,int z) {
+                return x==4 && y==Chart.FLOOR && z==0?pad:super.getBlockAt(x,y,z);
+            }
+        };
+        world.setName("edge");
+        server.addWorld(world);
+        var player=new PlayerMock(server,"EdgeLanding") {
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+        };
+        server.addPlayer(player);
+        var pad=new Chart.Note(650,new int[]{4,0,0},.9,null,0f,600);
+        var notes=List.of(song.chart().notes().getFirst(),pad,song.chart().notes().get(2));
+        var jump=new Chart.Event(650,pad.pos(),null,0,0,1,null,"jump",null,null,null,0,0,
+                null,null,null,null,null,null);
+        var chart=new Chart("Edge","Test",100,new int[3],notes,List.of(jump),List.of(),List.of());
+        var lane=new Lane(world,0,new Chart.Song("edge",chart,Map.of(),Map.of(),song.pack(),"edge"));
+        var run=new Run(player,lane,lang,new AudioMix(),score->{});
+        assertTrue(run.enter());
+        run.jump(player.getLocation(),0);
+        var surface=lane.spawn(pad);
+        var before=surface.clone().add(.77,.12,0);
+        var after=surface.clone().add(1.08,0,0);
+        assertFalse(lane.on(pad,after));
+        player.setLocation(before);
+        player.setOnGround(false);
+        run.moved(before,after,400);
+        assertEquals(1,run.nextTarget(),"airborne pass");
+        player.setOnGround(true);
+        run.moved(before,after.clone().add(0,.1,0),450);
+        assertEquals(1,run.nextTarget(),"different surface height");
+        world.getBlockAt(5,Chart.FLOOR,0).setType(Material.STONE);
+        player.setLocation(surface.clone().add(.81,.12,0));
+        run.moved(before,after,500);
+        assertEquals(1,run.nextTarget(),"only the neighbouring block supports the player");
+        player.setLocation(before);
+        world.pad.setType(Material.AIR);
+        run.moved(before,after,550);
+        assertEquals(1,run.nextTarget(),"target block has disappeared");
+
+        world.getBlockAt(5,Chart.FLOOR,0).setType(Material.AIR);
+        world.pad.setType(Material.STONE);
+        run.moved(before.clone().add(.05,0,0),after,600);
+        assertEquals(1,run.score().perfect(),"credit at landing even with stale event coordinates");
+        player.setLocation(after);
+        run.tick(625);
+        run.jump(after,650);
+        assertEquals(0,lane.timeline.elapsed(jump,650),"the edge pad triggers its jump action");
+        assertEquals(2,run.nextTarget());
+        run.ground(lane.spawn(notes.get(2)),1250);
+        assertEquals(2,run.score().perfect());
+        assertEquals(0,run.score().miss());
+        run.stop();
+    }
+    @Test void bossBarShowsCurrentScoreAndAvailableMaximum() {
+        var player=new PlayerMock(server,"ScoreMeter") {
+            @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
+            @Override public void stopSound(String sound,SoundCategory category) {}
+        };
+        server.addPlayer(player);
+        var notes=song.chart().notes();
+        var lane=new Lane(server.getWorld("lobby"),15,song);
+        var run=new Run(player,lane,lang,new AudioMix(),score->{});
+        var plain=net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+        assertTrue(run.retry(true));
+        assertTrue(plain.serialize(player.getBossBars().iterator().next().name()).endsWith("   0 / 0"));
+
+        long origin=900000;
+        run.jump(lane.spawn(notes.getFirst()),origin);
+        player.teleport(lane.spawn(notes.get(1)));
+        player.setOnGround(true);
+        assertTrue(run.tick(origin+notes.get(1).landing()+101));
+        assertTrue(plain.serialize(player.getBossBars().iterator().next().name()).endsWith("   249,969 / 250,000"));
+
+        player.teleport(lane.spawn(notes.get(3)));
+        assertTrue(run.tick(origin+notes.get(3).landing()));
+        assertEquals(1,run.score().miss());
+        assertTrue(plain.serialize(player.getBossBars().iterator().next().name()).endsWith("   499,969 / 750,000"));
+        run.stop();
+        assertTrue(player.getBossBars().isEmpty());
+    }
+
     @Test void mixChangesApplyToHitsImmediatelyAndMusicOnRetry() {
         var player=new PlayerMock(server,"Audio") {
             final List<String> played=new ArrayList<>();

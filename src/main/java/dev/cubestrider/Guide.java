@@ -404,7 +404,7 @@ final class Guide {
         return new CountdownFrame(center,right,new Vector(0,1,0));
     }
     private View view() {
-        Location eye=player.getEyeLocation().clone(); Vector forward=eye.getDirection();
+        Location eye=lane.demoEye==null?player.getEyeLocation().clone():lane.demoEye.clone(); Vector forward=eye.getDirection();
         if(forward==null || !Double.isFinite(forward.getX()) || forward.lengthSquared()<1e-5) forward=new Vector(0,0,1);
         forward.normalize(); Vector right=forward.clone().crossProduct(new Vector(0,1,0));
         if(right.lengthSquared()<1e-5) right=new Vector(1,0,0);

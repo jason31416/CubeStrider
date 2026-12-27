@@ -6,11 +6,11 @@ Place a chart folder or ZIP directly under `plugins/CubeStrider/charts/`. A ZIP 
 
 Use a unique `meta.id` of 1–64 lowercase ASCII letters, digits, hyphens or underscores. The ID survives file renames. Run `/cs reload ID` to pick up edits and re-enter to test. Use `/cs reload` for removals and ID changes. Both an archive and its extracted copy would claim the same ID.
 
-ZIP limits are 4096 entries and 256 MiB expanded per archive. Paths must be relative with forward slashes and no dot segments. The JSON limit is 32 MiB for either source. Use UTF-8. Install only charts you trust.
+ZIP limits are 4096 entries and 256 MiB expanded per archive. Paths must be relative with forward slashes and no dot segments. The JSON limit is 32 MiB for either source. Use UTF-8. Give each archive entry a distinct name of at most 1024 characters. Use single slashes between components and exclude colons, backslashes and NUL characters. Install only charts you trust.
 
 ## Metadata
 
-Keep song information in the `meta` object. Title is required. The menu shows optional artist, mapper and difficulty, with a music disc fallback for an absent or invalid item icon. A hint appears when entering the course. These values are plain text across all interface languages. The release string `meta.version` is independent of `formatVersion` and `scoreVersion`. Metadata edits preserve the v2 leaderboard when the song ID stays the same.
+Keep song information in the `meta` object. Title is required. The menu shows optional artist, mapper and difficulty, with a music disc fallback for an absent or invalid item icon. Express difficulty as numeric text such as `"6"` or `"10.4"`, using the proficiency rating described by the authoring guide. A hint appears when entering the course. These values are plain text across all interface languages. The release string `meta.version` is independent of `formatVersion` and `scoreVersion`. Metadata edits preserve the v2 leaderboard when the song ID stays the same.
 
 For older flat files without `meta`, the loader reads the corresponding top-level fields. Missing IDs default to the directory name or ZIP filename without its extension.
 
@@ -26,7 +26,7 @@ Save this as chart.json beside a Vorbis file named theme.ogg of at least 1.3 sec
     "title": "Three Steps",
     "artist": "Demo",
     "mapper": "Demo",
-    "difficulty": "Normal",
+    "difficulty": "3",
     "icon": "music_disc_cat",
     "version": "1.0.0",
     "hint": "Jump from the gold block."
@@ -48,11 +48,67 @@ Save this as chart.json beside a Vorbis file named theme.ogg of at least 1.3 sec
 }
 ~~~
 
+## Data dictionary
+
+Save a single JSON object. Times are integer milliseconds measured from the beginning of the decoded recording, including silence. An index counts from zero. A position is an array of three integer block coordinates in X, Y, Z order. A vector is an array of three finite numbers. Use JSON booleans for all flags. The server ignores unrecognized authoring fields.
+
+| Top-level field | Value and default |
+| --- | --- |
+| `formatVersion` | Set integer `2`. The loader assumes legacy v1 when absent. |
+| `meta` | Object of plain strings. Supply `id` and `title`. Optional `artist`, `mapper`, `difficulty` (numeric text), `icon` (item key), `version` and `hint`. |
+| `notes` | Required array of at least two targets in strictly increasing `ms` order. |
+| `tracks` | Array of `{"ms":0,"audio":"theme.ogg"}`. Defaults to the audio-bearing notes. |
+| `bpm` | Positive number. A missing or nonpositive value disables beat countdowns. |
+| `duration` | Optional song length in ms including the tail. The normal runner uses a short finish hold when omitted. |
+| `offset` | Required minimum block position for `map.schem`. The local schematic cell `[0,0,0]` maps here. |
+| `environment` | Optional object with `time` and/or `weather`. Omitted settings inherit the current scene defaults. |
+| `guide` | Optional array of waypoints, generated from targets if empty. |
+| `events`, `displays` | Arrays of timed cues, empty by default. The server sorts each by `ms`. Ordering among simultaneous cues follows file order. |
+| `scoreVersion` | Optional leaderboard season string, detailed below. |
+
+### Targets
+
+| Note field | Meaning |
+| --- | --- |
+| `ms` | Required departure time. The first is zero. Use the arrival time for an immediate jump or the final target. |
+| `pos`, `radius` | Required position and horizontal tolerance in blocks, `0 < radius <= 32`. A regular landing is tested on the top surface. |
+| `landing` | Arrival time. Supply on every target after the start for arrival scoring. Each must satisfy `previous.ms < landing <= ms`. |
+| `checkpoint` | Defaults to true when the note has `audio`, false otherwise. With explicit tracks set this flag separately. The start must be a checkpoint. The finish must be required and have this flag false. |
+| `audio` | Optional filename for the implicit track list. Every checkpoint requires an exact track start at its departure time. |
+| `yaw`, `pitch` | Respawn orientation in degrees, defaulting to 0 and 23. South is yaw 0, east −90, west 90 and north 180. Positive pitch looks downward. |
+| `grace` | Optional integer ms extending guide timing, default zero. |
+| `optional` | Defaults to false. Only intermediate targets with `landing` and no save may be optional. |
+| `condition` | Optional object with `type`, `pos`, optional `block` and for `enter` an inclusive `to`. Conditions require arrival timing. |
+
+A guide waypoint contains `ms`, `pos` and optional `jump`, `stop`, `velocity`, `kind`, `section` and `optional`. Use strictly increasing nonnegative times. End with `jump: false`. The defaults for flags are false. A positive velocity specifies initial vertical blocks per tick. Use `0.42` for an ordinary jump. Use strings for annotations. The kinds `rest`, `stop`, `hold` and `wait` also signal a pause. For an interaction in midair, include a separate note for the click and guide the runner directly from takeoff to physical landing.
+
+### Timing example with a save
+
+This fragment uses two clips. Start the second at 2500 ms. The player lands at 600 ms, waits, then leaves the same block at 2500 ms. A restart there begins with that second clip. Place the three pads in the schematic or with timed block events.
+
+~~~json
+{
+  "bpm": 100,
+  "tracks": [{"ms":0,"audio":"a.ogg"},{"ms":2500,"audio":"b.ogg"}],
+  "notes": [
+    {"ms":0,"pos":[0,0,0],"radius":0.8,"checkpoint":true},
+    {"ms":2500,"landing":600,"pos":[3,0,0],"radius":0.8,"checkpoint":true},
+    {"ms":3100,"landing":3100,"pos":[6,0,0],"radius":0.8}
+  ],
+  "guide": [
+    {"ms":0,"pos":[0,0,0],"jump":true},
+    {"ms":600,"pos":[3,0,0],"stop":true},
+    {"ms":2500,"pos":[3,0,0],"jump":true},
+    {"ms":3100,"pos":[6,0,0],"jump":false}
+  ]
+}
+~~~
+
 ## Coordinates, timing and scoring
 
-Positions are relative block coordinates [x,y,z] with the origin at Y=96. X ranges from -4096 to 4096, Y from -150 to 210 and Z from -500 to 500. The optional map.schem is a gzip-compressed Sponge v2 schematic. Set offset to its minimum corner. The importer reads non-air blocks and block states, skipping entities and block entities.
+Positions are relative block coordinates [x,y,z] with the origin at Y=96. X ranges from -4096 to 4096, Y from -150 to 210 and Z from -500 to 500. The optional map.schem is a gzip-compressed Sponge v2 schematic. Set offset to its minimum corner. Use Version 2, positive Width, Height and Length, a Palette compound mapping block states to integers, and a BlockData byte array of unsigned varint indices in X-fastest, Z-next, Y-last order. The importer reads non-air blocks and block states, skipping entities and block entities.
 
-Use absolute milliseconds throughout. Duration includes the outro. Notes increase in time from zero. The first is a checkpoint, the last is the finish. Specify landing on every note after the start for arrival scoring. ms marks departure. The landing test uses the top face and a square of half-width radius. Omitting all landing times selects legacy takeoff scoring. First contact resolves each required target. Skipping one records a MISS. Optional targets do not affect accuracy, combo or fall height. See [scoring](README.md#scoring).
+Use absolute milliseconds throughout. Duration includes the outro. Notes increase in time from zero. The first is a checkpoint, the last is the finish. Specify landing on every note after the start for arrival scoring. ms marks departure. The landing test uses the top face and a square of half-width radius. Omitting all landing times selects legacy takeoff scoring. First contact resolves each required target. Skipping one records a MISS. Optional targets do not affect accuracy, combo or fall height. The default windows are PERFECT through 500 ms of absolute error, EARLY or LATE through 1000 ms, and MISS beyond that. A retry retains results through the last checkpoint and replaces the later attempt.
 
 The visual guide can supply waypoints ordered by ms. Use jump=true on a departure, velocity for a custom vertical launch, repeated positions for holds and stop=true for beat countdowns based on bpm. The plugin derives basic jumps from notes if the guide is absent. Guide targets pair by arrival time. The gold cue uses a 250 ms radius, extended by grace and capped on the late side of required targets at 1000 ms. This affects the ring only.
 
@@ -72,13 +128,13 @@ An event at 3250 with a reference of 3000 fires 250 ms after actual contact. Eve
 
 ## Scene events
 
-Supply ms, pos and one operation. Use [0,0,0] where a position is irrelevant.
+Supply integer ms, pos and one operation. Both events and displays accept optional trigger and on fields. Only scheduled block events accept preview. Only particles and sounds accept space. Use [0,0,0] where a position is irrelevant.
 
 | Operation | Fields |
 | --- | --- |
 | block | Vanilla block state. Use air to remove it and a separate sound event for break audio. |
-| particle | A Bukkit particle requiring no extra data, or minecraft:dust with decimal rgb. Set count to 1–128. Shapes include point, cloud, sphere, ring and vertical line. Use spread and speed for size and motion. The scene budget is 160 particles per player per tick. Events over 150 ms late are skipped for particles and sounds. |
-| sound | A vanilla key such as minecraft:block.glass.break or a local file such as bell.ogg. Volume defaults to 1 and allows 0–4. Pitch defaults to 1 and must be positive and at most 2. |
+| particle | A Bukkit particle requiring no extra data, or minecraft:dust with decimal rgb. Set count to 1–128. Shapes include point, cloud, sphere, ring and vertical line. Set spread in [0,64] and speed in [0,5]. Both default to zero. With both particle and shape omitted the server draws dust with spread 0.32. The default rgb is black. The scene budget is 160 particles per player per tick. Events over 150 ms late are skipped for particles and sounds. |
+| sound | A lowercase vanilla key using letters, digits, underscores, dots, colons or hyphens, such as minecraft:block.glass.break or a local file such as bell.ogg. Volume defaults to 1 and allows 0–4. Pitch defaults to 1 and must be positive and at most 2. |
 | environment | Set time to 0–23999 or weather to clear or rain. Either or both can change throughout a song. |
 | message | Runner-only chat text (1–512 characters). Supports MiniMessage colors, decorations and reset. Use pos [0,0,0] and omit space. |
 | action | Player actions listed below. Run-local effects clear on retry or exit. |
@@ -92,9 +148,9 @@ The default space is map, relative to block centers. For player space use [right
 | effect | levitation, slow_falling, jump_boost, speed or slowness. Set ticks to 1–600 and amplifier to 0–10. Existing effects of the same type take priority. |
 | velocity / boost | Set or add vector [x,y,z]. Each component has magnitude at most 3. |
 | teleport | Move to the top of the event block while retaining facing. |
-| give / take | Set item to a placeable block name and amount to 1–64. Each material is capped at one vanilla stack. Slot 2 shows the next needed material in stock. New stacks are auto-selected. |
+| give / take | Set item to a placeable block name and amount to 1–64. Each material is capped at one vanilla stack. Hotbar slot 3 (inventory index 2) shows the next needed material in stock. New stacks are auto-selected. |
 
-Place extra assets under assets/namespace/. The plugin reserves assets/cubestrider/sounds.json and the sounds folder in that namespace. The pack-cache directory is safe to rebuild offline.
+Place extra client assets under assets/namespace/. Use lowercase letters, digits, underscores, dots and hyphens for each path component. Place local sound event Vorbis files beside chart.json. The plugin reserves assets/cubestrider/sounds.json and the sounds folder in that namespace. The pack-cache directory is safe to rebuild offline.
 
 ## Interactions and checkpoints
 
@@ -114,7 +170,7 @@ Retries restore blocks, environment and the building stack at the checkpoint tim
 
 ## Displays
 
-Use pos, block, scale, duration and ms. Legacy displays support rise, angle, yaw, shift, slide, delay and travel. Up to 48 displays may be active. Alternatively define full poses with keyframes. Increase t strictly from zero through duration. translate uses blocks, rotation uses XYZ degrees and scale uses axis multipliers. The arriving frame selects linear, smooth, outCubic, inOutSine or step easing. Allow roughly two ticks for client interpolation.
+Supply pos, block, positive duration in ms and absolute ms. For the simple animation form supply a scale vector. Optional shift and slide are vectors in blocks. Slide uses a smooth translation after delay over travel ms. Both times are nonnegative and zero travel uses the full duration. Without slide, the scale pulses, rise controls height in blocks, and angle and yaw control rotations in degrees. Numeric offsets default to zero. Up to 48 displays may be active. Alternatively define full poses with keyframes. Each pose requires integer t and vectors translate, rotation and scale. The pivot is the block top center. A translation of [0,-0.5,0] centers a unit cube in the target block. The default easing is linear. Increase t strictly from zero through duration. translate uses blocks, rotation uses XYZ degrees and scale uses axis multipliers. The arriving frame selects linear, smooth, outCubic, inOutSine or step easing. Allow roughly two ticks for client interpolation.
 
 ~~~json
 {

@@ -43,11 +43,11 @@ final class WatchMenu implements InventoryHolder {
             entries.put(slot,r);
             var song=r.lane.song;
             var score=r.score();
-            var head=item(Material.PLAYER_HEAD,l.text("watch.name","player",r.player.getName()),
+            var head=item(Material.PLAYER_HEAD,l.text(r.demo==null?"watch.name":"auto.name","player",r.player.getName()),
                     l.text("menu.song","song",l.title(song)),
                     l.text("menu.difficulty","level",song.chart().meta().difficulty()==null?l.text("menu.unknown"):song.chart().meta().difficulty()),
-                    l.text("watch.stats","time",time(r.elapsed(now)),"length",time(length(song)),"points",number(score.points())),
-                    l.text("watch.count","falls",score.deaths(),"count",r.lane.viewers.size()),
+                    l.text(r.demo==null?"watch.stats":"auto.time","time",time(r.elapsed(now)),"length",time(length(song)),"points",number(score.points())),
+                    l.text(r.demo==null?"watch.count":"auto.viewers","falls",score.deaths(),"count",r.lane.viewers.size()),
                     Component.empty(),l.text("watch.view"));
             SkullMeta meta=(SkullMeta)head.getItemMeta();
             meta.setPlayerProfile(r.player.getPlayerProfile());
