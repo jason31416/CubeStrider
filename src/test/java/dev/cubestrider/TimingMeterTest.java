@@ -19,7 +19,8 @@ class TimingMeterTest {
         var l=Lang.load(data,"test");
         var plain=PlainTextComponentSerializer.plainText();
         assertEquals("Music <red>title",plain.serialize(l.text("menu.song","song","<red>title")));
-        assertEquals("PERFECT",plain.serialize(l.text("meter.perfect")));
+        assertEquals("PERFECT",plain.serialize(l.text("meter.perfect-gold")));
+        assertEquals("PERFECT",plain.serialize(l.text("meter.perfect-blue")));
         assertNotEquals(plain.serialize(l.text("run.ready")),plain.serialize(Lang.load(data,"zh_CN").text("run.ready")));
         assertThrows(java.io.IOException.class,()->Lang.load(data,"../other"));
         Files.writeString(dir.resolve("test.yml"),"menu: [bad");
