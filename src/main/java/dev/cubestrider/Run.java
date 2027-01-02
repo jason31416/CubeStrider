@@ -404,7 +404,6 @@ final class Run {
             if(attempt.expire(ms)>0) timing.judge(Attempt.Result.MISS,Attempt.LIMIT_MS,0);
             syncMusic(ms);
             lane.advance(ms,player);
-            lane.actions.syncStock(player,lane.song.chart(),stockTarget(ms));
             pos=player.getLocation();
             if(attempt.next()<notes.size()) {
                 var q=notes.get(attempt.next()).condition();
@@ -420,6 +419,7 @@ final class Run {
             guide.draw(attempt.elapsed(now),attempt.running(),now,next);
             if(attempt.running()) guide.interactions(attempt,ms);
         }
+        lane.actions.syncStock(player,lane.song.chart(),stockTarget(ms));
         return true;
     }
 
@@ -431,7 +431,7 @@ final class Run {
     private int stockTarget(int ms) {
         int best=attempt.next();
         int first=attempt.nextInteraction(0);
-        if(first<0 || !lane.actions.multipleMaterials()) return best;
+        if(!attempt.running() || best>=notes.size() || first<0 || !lane.actions.hasStock()) return best;
         var eye=player.getEyeLocation();
         var direction=eye.getDirection();
         // An ordered placement may compete with a nearby free placement.

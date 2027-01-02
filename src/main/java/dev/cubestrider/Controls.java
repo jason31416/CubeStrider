@@ -116,8 +116,8 @@ final class Controls implements Listener {
         clear(p);
         var inv=p.getInventory();
         slots.put(p.getUniqueId(),new Slots(inv.getContents(),inv.getHeldItemSlot(),p.getGameMode()));
-        p.setGameMode(GameMode.SURVIVAL);
-        if(p.getGameMode()!=GameMode.SURVIVAL) throw new IllegalStateException("Survival mode required");
+        p.setGameMode(GameMode.ADVENTURE);
+        if(p.getGameMode()!=GameMode.ADVENTURE) throw new IllegalStateException("Adventure mode required");
         inv.clear();
     }
     void restore(Player p) {

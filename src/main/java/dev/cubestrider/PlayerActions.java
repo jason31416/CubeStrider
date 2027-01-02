@@ -1,7 +1,13 @@
 package dev.cubestrider;
 
+import io.papermc.paper.block.BlockPredicate;
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.ItemAdventurePredicate;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.set.RegistrySet;
 import java.io.IOException;
 import java.util.*;
+import java.util.function.BiConsumer;
 import org.bukkit.*;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -21,8 +27,14 @@ final class PlayerActions {
     private boolean wearingWings;
     private ItemStack previousChest;
     private final Map<Material,Integer> stock=new LinkedHashMap<>();
+    private final Lane lane;
+    private final BiConsumer<ItemStack,Set<Material>> applySupports;
+    private Set<Material> equippedSupports=Set.of();
     private boolean stockChanged;
     private int selectedFor=-1;
+    private Pos placement;
+    private Material selectedType;
+    private boolean supportsDirty;
     private boolean timeChanged,weatherChanged,relative;
     private long previousTime;
     private WeatherType previousWeather;
@@ -38,6 +50,11 @@ final class PlayerActions {
             int distance=Math.floorMod(target.time()-from,24000);
             return (from+Math.round(distance*eased))%24000;
         }
+    }
+
+    PlayerActions(Lane lane,BiConsumer<ItemStack,Set<Material>> applySupports) {
+        this.applySupports=applySupports;
+        this.lane=lane;
     }
 
     static void validate(Action a) throws IOException {
@@ -134,10 +151,10 @@ final class PlayerActions {
         else stock.put(type,Math.min(count,type.getMaxStackSize()));
         stockChanged=true;
     }
-    boolean multipleMaterials() { return stock.size()>1; }
+    boolean hasStock() { return !stock.isEmpty(); }
     boolean hasStock(String block) { return stock.containsKey(material(block)); }
     boolean holding(Player p,ItemStack hand,Material type) {
-        return p.getGameMode()==GameMode.SURVIVAL && p.getInventory().getHeldItemSlot()==BUILD_SLOT
+        return p.getGameMode()==GameMode.ADVENTURE && p.getInventory().getHeldItemSlot()==BUILD_SLOT
                 && isBuildingItem(hand) && hand.getType()==type && stock.containsKey(type);
     }
     void consume(String item) {
@@ -145,32 +162,55 @@ final class PlayerActions {
         // Paper shrinks the actual stack after BlockPlaceEvent has returned.
         stockChanged=true;
     }
-    void syncStock(Player p,Chart chart,int next) {
-        if(!stockChanged && (stock.size()<2 || next==selectedFor)) return;
+    void blockChanged(Pos pos) {
+        if(placement==null || supportsDirty) return;
+        int distance=Math.abs(pos.x()-placement.x())+Math.abs(pos.y()-placement.y())+Math.abs(pos.z()-placement.z());
+        supportsDirty=distance==1;
+    }
+    static void setPlaceOn(ItemStack item,Set<Material> supports) {
+        var blocks=RegistrySet.keySetFromValues(RegistryKey.BLOCK,supports.stream().map(Material::asBlockType).toList());
+        var predicate=BlockPredicate.predicate().blocks(blocks).build();
+        item.setData(DataComponentTypes.CAN_PLACE_ON,ItemAdventurePredicate.itemAdventurePredicate(List.of(predicate)));
+    }
+    private void selectPlacement(Chart chart,int next) {
         selectedFor=next;
-        stockChanged=false;
+        selectedType=stock.keySet().iterator().next();
+        placement=null;
+        for(int index=next;index<chart.notes().size();index++) {
+            var note=chart.notes().get(index);
+            var condition=note.condition();
+            if(condition==null || !condition.type().equals("place_block")) continue;
+            Material needed=material(condition.block());
+            if(!stock.containsKey(needed)) continue;
+            selectedType=needed;
+            placement=Pos.at(condition.pos());
+            break;
+        }
+    }
+    void syncStock(Player p,Chart chart,int next) {
+        if(!stockChanged && !supportsDirty && (stock.isEmpty() || next==selectedFor)) return;
         var inv=p.getInventory();
         ItemStack old=inv.getItem(BUILD_SLOT);
+        supportsDirty=false;
         if(stock.isEmpty()) {
+            stockChanged=false;
+            placement=null;
             if(isBuildingItem(old)) inv.setItem(BUILD_SLOT,null);
             return;
         }
-        Material type=stock.keySet().iterator().next();
-        if(stock.size()>1) {
-            for(int i=next;i<chart.notes().size();i++) {
-                var q=chart.notes().get(i).condition();
-                if(q==null || !q.type().equals("place_block")) continue;
-                Material needed=material(q.block());
-                if(stock.containsKey(needed)) { type=needed; break; }
-            }
-        }
+        if(stockChanged || next!=selectedFor) selectPlacement(chart,next);
+        stockChanged=false;
+        Material type=selectedType;
+        Set<Material> allowed=placement==null?Set.of():lane.supportMaterials(placement);
         boolean same=isBuildingItem(old) && old.getType()==type;
-        if(same && old.getAmount()==stock.get(type)) return;
+        if(same && old.getAmount()==stock.get(type) && equippedSupports.equals(allowed)) return;
         var item=new ItemStack(type,stock.get(type));
         var meta=item.getItemMeta();
         meta.getPersistentDataContainer().set(BUILDING,PersistentDataType.BYTE,(byte)1);
         item.setItemMeta(meta);
+        if(!allowed.isEmpty()) applySupports.accept(item,allowed);
         inv.setItem(BUILD_SLOT,item);
+        equippedSupports=allowed;
         if(!same && inv.getHeldItemSlot()!=BUILD_SLOT) inv.setHeldItemSlot(BUILD_SLOT);
     }
     void apply(Lane lane,Player p,Event e) {
@@ -241,6 +281,8 @@ final class PlayerActions {
         sounds.clear();
         stock.clear();
         stockChanged=false;
+        placement=null;
+        supportsDirty=false;
         var inv=p.getInventory();
         if(isBuildingItem(inv.getItem(BUILD_SLOT))) inv.setItem(BUILD_SLOT,null);
     }
