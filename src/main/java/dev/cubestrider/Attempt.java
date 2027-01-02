@@ -1,5 +1,6 @@
 package dev.cubestrider;
 
+import java.util.BitSet;
 import java.util.List;
 import static dev.cubestrider.Chart.Note;
 
@@ -10,6 +11,11 @@ final class Attempt {
     private final List<Note> notes;
     private final boolean landings;
     private final int total;
+    private final BitSet independent=new BitSet();
+    private final BitSet activated=new BitSet();
+    private final BitSet judged=new BitSet();
+    private final BitSet hits=new BitSet();
+    private int segmentEnd, nextDeadline;
     private long origin;
     private boolean running;
     private int checkpoint, next, anchor, deaths, retries;
@@ -42,9 +48,79 @@ final class Attempt {
     }
     Attempt(List<Note> notes) {
         this.notes=notes;
+        for(int i=1;i<notes.size();i++) if(notes.get(i).independent()) independent.set(i);
+        openSegment();
         landings=notes.getLast().landing()!=null;
         total=(int)notes.stream().filter(n->!n.optional()).count()-1;
     }
+    // Only the current checkpoint interval accepts out-of-order input.
+    private void openSegment() {
+        segmentEnd=notes.size()-1;
+        if(independent.isEmpty()) {
+            nextDeadline=-1;
+            return;
+        }
+        for(int i=checkpoint+1;i<segmentEnd;i++) {
+            if(notes.get(i).checkpoint()) {
+                segmentEnd=i;
+                break;
+            }
+        }
+        nextDeadline=nextInteraction(checkpoint+1);
+    }
+    int segmentEnd() { return segmentEnd; }
+    int nextInteraction(int from) {
+        int i=independent.nextSetBit(Math.max(from,checkpoint+1));
+        return i>=0 && i<segmentEnd ? i : -1;
+    }
+    boolean available(int i) {
+        return running && next<=segmentEnd && i>checkpoint && i<segmentEnd && independent.get(i) && !activated.get(i);
+    }
+    boolean activated(int i) { return activated.get(i); }
+    boolean shouldRestore(Chart.Event event) {
+        Integer i=event.trigger();
+        if(i==null || (!independent.get(i) && !notes.get(i).ring())) return true;
+        if(notes.get(i).optional()) return false;
+        return switch(event.signal()) {
+            case "contact" -> activated.get(i);
+            case "hit" -> hits.get(i);
+            default -> false;
+        };
+    }
+
+    private void advanceRoute() {
+        while(independent.get(next) && (!notes.get(next).blocksRoute() || activated.get(next))) next++;
+    }
+
+    // An expired score still leaves the physical action available.
+    int expire(int ms) {
+        int misses=0;
+        while(nextDeadline>=0 && (long)ms-notes.get(nextDeadline).landing()>LIMIT_MS) {
+            if(missInteraction(nextDeadline)) misses++;
+            nextDeadline=nextInteraction(nextDeadline+1);
+        }
+        return misses;
+    }
+    private boolean missInteraction(int i) {
+        if(judged.get(i)) return false;
+        judged.set(i);
+        if(notes.get(i).optional()) return false;
+        current=current.add(Result.MISS,0);
+        return true;
+    }
+    Result activate(int i,long now) {
+        if(!available(i)) return Result.IGNORED;
+        activated.set(i);
+        advanceRoute();
+        if(judged.get(i)) return Result.IGNORED;
+        judged.set(i);
+        long delta=(long)elapsed(now)-notes.get(i).landing();
+        Result result=rating(delta);
+        if(result!=Result.MISS) hits.set(i);
+        if(!notes.get(i).optional()) current=current.add(result,delta);
+        return result;
+    }
+
     boolean running() { return running; }
     int next() { return next; }
     Note start() { return notes.get(checkpoint); }
@@ -60,12 +136,12 @@ final class Attempt {
     int elapsed(long now) { return running ? (int)(now-origin) : start().ms(); }
 
     double fallLimit() {
-        int lowest=notes.get(anchor).pos()[1];
+        double lowest=notes.get(anchor).bottom();
         int count=0;
         for(int i=anchor+1;i<notes.size() && count<2;i++) {
             Note n=notes.get(i);
-            if(n.optional()) continue;
-            lowest=Math.min(lowest,n.pos()[1]);
+            if(n.optional() || n.independent()) continue;
+            lowest=Math.min(lowest,n.bottom());
             count++;
         }
         return lowest-2.0;
@@ -82,6 +158,10 @@ final class Attempt {
             } else retries++;
             current=new Tally(committed.perfect,committed.early,committed.late,committed.miss,0,committed.max,committed.units);
         }
+        activated.clear(checkpoint+1,notes.size());
+        judged.clear(checkpoint+1,notes.size());
+        hits.clear(checkpoint+1,notes.size());
+        openSegment();
         next=anchor=checkpoint;
         running=false;
     }
@@ -89,12 +169,14 @@ final class Attempt {
         reset(true);
         for(int i=1;i<=index;i++) if(!notes.get(i).optional()) current=current.add(Result.PERFECT,0);
         checkpoint=anchor=next=index;
+        openSegment();
         committed=current;
     }
     void demoStart(long now) {
         origin=now-start().ms();
         running=true;
         next=checkpoint+1;
+        advanceRoute();
     }
     void demoTakeoff(int index) {
         if(landings || next!=index) return;
@@ -106,17 +188,22 @@ final class Attempt {
         origin=now-start().ms();
         running=true;
         next=checkpoint+1;
+        advanceRoute();
         return true;
     }
     boolean reach(int i) {
         if(!running || i<=checkpoint || !notes.get(i).checkpoint()) return false;
         if(!landings) skipTo(i);
         checkpoint=anchor=i;
+        openSegment();
         committed=current;
         return true;
     }
     void skipTo(int index) {
-        while(next<index) if(!notes.get(next++).optional()) current=current.add(Result.MISS,0);
+        while(next<index) {
+            Note n=notes.get(next++);
+            if(!n.optional() && !n.independent()) current=current.add(Result.MISS,0);
+        }
     }
     Result jump(int i,long now) {
         if(i<next || i>=notes.size()-1) return Result.IGNORED;
@@ -130,15 +217,28 @@ final class Attempt {
         return judge(i,(long)elapsed(now)-notes.get(i).ms());
     }
     Result land(int i,long now) {
-        if(!landings || !running || i<next || i>=notes.size()) return Result.IGNORED;
+        if(!landings || !running || i<next || i>segmentEnd || independent.get(i)) return Result.IGNORED;
+        for(int k=nextInteraction(next);k>=0 && k<i;k=nextInteraction(k+1))
+            if(notes.get(k).blocksRoute() && !activated.get(k)) return Result.IGNORED;
         return judge(i,(long)elapsed(now)-notes.get(i).landing());
+    }
+    private static Result rating(long delta) {
+        return Math.abs(delta)>LIMIT_MS?Result.MISS:delta < -PERFECT_MS?Result.EARLY:
+                delta>PERFECT_MS?Result.LATE:Result.PERFECT;
     }
     private Result judge(int i,long delta) {
         skipTo(i);
+        if(i==segmentEnd) {
+            for(int k=nextInteraction(0);k>=0;k=nextInteraction(k+1)) missInteraction(k);
+        }
         next=i+1;
-        Result result=Math.abs(delta)>LIMIT_MS?Result.MISS:delta < -PERFECT_MS?Result.EARLY:
-                      delta>PERFECT_MS?Result.LATE:Result.PERFECT;
+        advanceRoute();
+        Result result=rating(delta);
         Note note=notes.get(i);
+        if(note.ring()) {
+            activated.set(i);
+            if(result!=Result.MISS) hits.set(i);
+        }
         if(!note.optional()) {
             current=current.add(result,delta);
             anchor=i;

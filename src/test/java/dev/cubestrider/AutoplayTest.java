@@ -140,7 +140,9 @@ class AutoplayTest {
         assertEquals(player.played,((WatchTest.Viewer)two.player).played);
         one.release(); two.release(); r.stop();
     }
-    @Test void handActionsCrossedInOneTickAndRewound() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"ordered","free","required"})
+    void handActionsCrossedInOneTickAndRewound(String mode) throws Exception {
         Path folder=Fixture.create(root.resolve("hands"));
         var file=folder.resolve("chart.json");
         Files.writeString(file,Files.readString(file)
@@ -154,7 +156,8 @@ class AutoplayTest {
                      "condition":{"type":"break_block","pos":[3,0,0],"block":"glass"}},
                     {"ms":350,"landing":350,"pos":[2,0,0],"radius":3,
                      "condition":{"type":"place_block","pos":[4,0,0],"block":"stone"}},
-                    {"ms":650,"""));
+                    {"ms":650,""")
+                .replace("\"condition\":{","\"condition\":{\"mode\":\""+mode+"\","));
         var r=demo(folder);
         var glass=r.lane.surface(3,-1,0).getBlock();
         var placed=r.lane.surface(4,-1,0).getBlock();

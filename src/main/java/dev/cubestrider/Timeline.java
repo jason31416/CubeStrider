@@ -35,6 +35,8 @@ final class Timeline {
         queue.clear();
         while(cursor<scheduled.size() && scheduled.get(cursor).cue.ms()<ms) {
             Entry entry=scheduled.get(cursor++);
+            if(entry.cue instanceof Event e && e.path()!=null && (long)e.ms()+e.path().duration()>ms)
+                queue.add(new Due(e.ms(),entry));
             if(entry.cue instanceof Decoration d && d.ms()+d.duration()>ms &&
                     (d.trigger()==null || notes.get(d.trigger()).ms()>ms)) queue.add(new Due(d.ms(),entry));
         }

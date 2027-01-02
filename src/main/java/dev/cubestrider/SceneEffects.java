@@ -9,13 +9,15 @@ import static dev.cubestrider.Chart.*;
 final class SceneEffects {
     private static final Map<String,Particle> particles=new HashMap<>();
     static {
-        for(Particle p:Particle.values()) if(p.getDataType()==Void.class || p==Particle.DUST)
+        for(Particle p:Particle.values()) if(p.getDataType()==Void.class || p==Particle.DUST
+                || p==Particle.DUST_COLOR_TRANSITION || p==Particle.TRAIL)
             particles.put(p.getKey().toString(),p);
     }
     static Particle particle(Event e) {
         if(e.particle()==null) return Particle.DUST;
         var p=particles.get(e.particle());
-        if(p==null) throw new IllegalArgumentException("Unsupported particle "+e.particle()+" @"+e.ms());
+        if(p==null || e.path()==null && (p==Particle.DUST_COLOR_TRANSITION || p==Particle.TRAIL))
+            throw new IllegalArgumentException("Unsupported particle "+e.particle()+" @"+e.ms());
         return p;
     }
     static Location center(Lane lane,Event e,Player player) {

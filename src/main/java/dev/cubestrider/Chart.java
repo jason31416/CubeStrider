@@ -30,7 +30,41 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
             this(ms,pos,jump,velocity,false,null,null,false);
         }
     }
-    record Environment(Integer time,String weather) {}
+    // Insert authored ring centers even for charts with a sparse or omitted guide.
+    List<Waypoint> routeGuide() {
+        if(notes.stream().noneMatch(Note::ring)) return guide;
+        var path=new TreeMap<Integer,Waypoint>();
+        for(Waypoint point:guide) path.put(point.ms(),point);
+        for(int i=0;i<notes.size();i++) {
+            Note n=notes.get(i);
+            if(n.condition()!=null && !n.ring()) continue;
+            boolean launch=i+1<notes.size() && notes.get(i+1).ring();
+            boolean landing=i>0 && notes.get(i-1).ring();
+            if(guide.isEmpty() || landing || launch) {
+                if(n.landing()!=null && n.landing()<n.ms())
+                    path.putIfAbsent(n.landing(),new Waypoint(n.landing(),n.pos(),false,0));
+                path.putIfAbsent(n.ms(),new Waypoint(n.ms(),n.pos(),i+1<notes.size(),0));
+            }
+            if(launch || n.ring()) {
+                Waypoint old=path.get(n.ms());
+                path.put(n.ms(),new Waypoint(n.ms(),n.pos(),false,0,old!=null && old.stop(),
+                        old==null?null:old.section(),"glide",n.optional()));
+            }
+        }
+        return List.copyOf(path.values());
+    }
+    record Environment(Integer time,String weather,int duration,String easing) {
+        Environment(Integer time,String weather) { this(time,weather,0,null); }
+    }
+    static float ease(float t,String easing) {
+        return switch(easing==null?"linear":easing) {
+            case "smooth" -> t*t*(3-2*t);
+            case "outCubic" -> 1-(1-t)*(1-t)*(1-t);
+            case "inOutSine" -> (float)((1-Math.cos(t*Math.PI))/2);
+            case "step" -> t<1?0:1;
+            default -> t;
+        };
+    }
     record Track(int ms,String audio) {}
     record Frame(int t,float[] translate,float[] rotation,float[] scale,String easing) {}
     interface Cue {
@@ -53,7 +87,15 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
             return new Pos(p[0],p[1],p[2]);
         }
     }
-    record Condition(String type,int[] pos,int[] to,String block) {}
+    record Condition(String type,int[] pos,int[] to,String block,String mode,double[] normal,String deploy) {
+        Condition(String type,int[] pos,int[] to,String block,String mode) {
+            this(type,pos,to,block,mode,null,null);
+        }
+        Condition {
+            // Gson omits null fields. Keep the original gameplay key for ordered charts.
+            if("ordered".equals(mode)) mode=null;
+        }
+    }
     record Note(int ms, int[] pos, double radius, String audio, float yaw,Integer landing,int grace,boolean optional,
                 Condition condition,@com.google.gson.annotations.SerializedName("checkpoint") Boolean savePoint,Float pitch) {
         Note(int ms,int[] pos,double radius,String audio,float yaw,Integer landing,int grace,boolean optional) {
@@ -61,6 +103,13 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
         }
         Note(int ms,int[] pos,double radius,String audio,float yaw,Integer landing) { this(ms,pos,radius,audio,yaw,landing,0,false); }
         Note(int ms,int[] pos,double radius,String audio,float yaw) { this(ms,pos,radius,audio,yaw,null); }
+        double bottom() { return ring() ? pos[1]-radius : pos[1]; }
+        boolean ring() { return condition!=null && "ring".equals(condition.type()); }
+        boolean independent() { return condition!=null && !ring() && condition.mode()!=null; }
+        boolean blocksRoute() {
+            if(condition!=null && condition.mode()!=null) return "required".equals(condition.mode());
+            return ring() || !optional;
+        }
         boolean checkpoint() { return savePoint!=null?savePoint:audio!=null; }
         int earlyWindow(int window) { return Math.max(window,grace); }
         int lateWindow(int window,int limit) { return optional?earlyWindow(window):Math.min(earlyWindow(window),limit); }
@@ -70,7 +119,14 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
     }
     record Event(int ms, int[] pos, String block, int rgb, int count, Integer trigger, Integer preview,
                  String on,String particle,String shape,String space,double speed,double spread,
-                 String sound,Float volume,Float pitch,Environment environment,Action action,String message) implements Cue {
+                 String sound,Float volume,Float pitch,Environment environment,Action action,String message,
+                 ParticlePath path) implements Cue {
+        Event(int ms,int[] pos,String block,int rgb,int count,Integer trigger,Integer preview,
+              String on,String particle,String shape,String space,double speed,double spread,
+              String sound,Float volume,Float pitch,Environment environment,Action action,String message) {
+            this(ms,pos,block,rgb,count,trigger,preview,on,particle,shape,space,speed,spread,
+                    sound,volume,pitch,environment,action,message,null);
+        }
         boolean relative() { return "player".equals(space); }
     }
     record Action(String type,String effect,int ticks,int amplifier,double[] vector,String item,int amount) {}
@@ -179,7 +235,7 @@ record Chart(Meta meta, double bpm, int[] offset, List<Note> notes, List<Event> 
     private Map<Pos,String> readScene(byte[] file,Set<String> blocks) throws IOException {
         Map<Pos,String> scene = new LinkedHashMap<>();
         Pos origin = Pos.at(offset);
-        var root = BinaryTagIO.reader(64L<<20).read(new ByteArrayInputStream(file),BinaryTagIO.Compression.GZIP);
+        var root = BinaryTagIO.reader(128L<<20).read(new ByteArrayInputStream(file),BinaryTagIO.Compression.GZIP);
         if (root.getInt("Version")!=2) throw new IOException("Expected Sponge schematic v2");
         int w=root.getShort("Width"), h=root.getShort("Height"), l=root.getShort("Length");
         byte[] data = root.getByteArray("BlockData");

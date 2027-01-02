@@ -16,13 +16,29 @@ final class PlayerActions {
     private final Map<PotionEffectType,PotionEffect> applied=new HashMap<>();
     private final Set<String> sounds=new HashSet<>();
     private static final NamespacedKey BUILDING=NamespacedKey.fromString("cubestrider:building");
+    private static final NamespacedKey WINGS=NamespacedKey.fromString("cubestrider:wings");
     private static final int BUILD_SLOT=2;
+    private boolean wearingWings;
+    private ItemStack previousChest;
     private final Map<Material,Integer> stock=new LinkedHashMap<>();
     private boolean stockChanged;
     private int selectedFor=-1;
     private boolean timeChanged,weatherChanged,relative;
     private long previousTime;
     private WeatherType previousWeather;
+    private TimeChange timeChange;
+
+    private record TimeChange(int startMs,int from,Environment target) {
+        boolean complete(int ms) { return (long)ms-startMs>=target.duration(); }
+
+        int at(int ms) {
+            if(complete(ms)) return target.time();
+            float progress=Math.max(0,ms-startMs)/(float)target.duration();
+            float eased=Chart.ease(progress,target.easing()==null?"smooth":target.easing());
+            int distance=Math.floorMod(target.time()-from,24000);
+            return (from+Math.round(distance*eased))%24000;
+        }
+    }
 
     static void validate(Action a) throws IOException {
         boolean valid=switch(a.type()) {
@@ -35,42 +51,61 @@ final class PlayerActions {
         if(!valid) throw new IOException("Invalid player action "+a.type());
     }
 
-    void restore(Player p,Chart chart,int ms) { restore(p,chart,ms,true); }
+    void restore(Player p,Chart chart,int ms,Attempt attempt) { restore(p,chart,ms,true,attempt); }
     Material demoItem() { return stock.isEmpty()?Material.AIR:stock.keySet().iterator().next(); }
-    void restore(Player p,Chart chart,int ms,boolean inventory) {
-        environment(p,chart.environment());
+    void restore(Player p,Chart chart,int ms,boolean inventory) { restore(p,chart,ms,inventory,null); }
+    private void restore(Player p,Chart chart,int ms,boolean inventory,Attempt attempt) {
+        environment(p,chart.environment(),0);
         // Reconstruct only authored, persistent changes. No past impulse or sound is replayed.
         int noteIndex=1;
         for(Event e:chart.events()) {
             if(e.ms()>ms) break;
-            if(e.environment()!=null && (e.trigger()==null || e.ms()<ms)) environment(p,e.environment());
+            if(attempt!=null && !attempt.shouldRestore(e)) continue;
+            if(e.environment()!=null) {
+                // Contact at the checkpoint has already happened. Its departure is still pending.
+                if(e.trigger()==null || e.ms()<ms || !e.signal().equals("jump"))
+                    environment(p,e.environment(),e.ms());
+            }
             if(e.ms()<ms && e.action()!=null && isStock(e.action())) {
-                noteIndex=consumeBefore(chart,noteIndex,e.ms());
+                noteIndex=consumeBefore(chart,noteIndex,e.ms(),attempt);
                 stock(e.action());
             }
         }
-        noteIndex=consumeBefore(chart,noteIndex,ms);
+        updateTime(p,ms);
+        noteIndex=consumeBefore(chart,noteIndex,ms,attempt);
         if(inventory) syncStock(p,chart,noteIndex);
     }
 
-    private int consumeBefore(Chart chart,int index,int ms) {
+    private int consumeBefore(Chart chart,int index,int ms,Attempt attempt) {
         while(index<chart.notes().size() && chart.notes().get(index).ms()<ms) {
             var n=chart.notes().get(index++);
+            if(n.independent() && attempt!=null && !attempt.activated(index-1)) continue;
             if(!n.optional() && n.condition()!=null && n.condition().type().equals("place_block")) consume(n.condition().block());
         }
         return index;
     }
 
-    void environment(Player p,Environment env) {
+    void environment(Player p,Environment env,int due) {
         if(env==null) return;
         if(env.time()!=null) {
             if(!timeChanged) { previousTime=p.getPlayerTimeOffset(); relative=p.isPlayerTimeRelative(); timeChanged=true; }
-            p.setPlayerTime(env.time(),false);
+            // Sample the preceding transition at the cue time, even when one tick spans several cues.
+            int from=env.time();
+            if(env.duration()>0)
+                from=timeChange==null ? Math.floorMod(p.getPlayerTime(),24000) : timeChange.at(due);
+            timeChange=new TimeChange(due,from,env);
         }
         if(env.weather()!=null) {
             if(!weatherChanged) { previousWeather=p.getPlayerWeather(); weatherChanged=true; }
             p.setPlayerWeather(env.weather().equals("clear")?WeatherType.CLEAR:WeatherType.DOWNFALL);
         }
+    }
+
+    void updateTime(Player p,int ms) {
+        if(timeChange==null) return;
+        int time=timeChange.at(ms);
+        if(p.isPlayerTimeRelative() || p.getPlayerTimeOffset()!=time) TimeSync.set(p,time,false);
+        if(timeChange.complete(ms)) timeChange=null;
     }
 
     void sound(Lane lane,Player p,Event e) {
@@ -99,6 +134,8 @@ final class PlayerActions {
         else stock.put(type,Math.min(count,type.getMaxStackSize()));
         stockChanged=true;
     }
+    boolean multipleMaterials() { return stock.size()>1; }
+    boolean hasStock(String block) { return stock.containsKey(material(block)); }
     boolean holding(Player p,ItemStack hand,Material type) {
         return p.getGameMode()==GameMode.SURVIVAL && p.getInventory().getHeldItemSlot()==BUILD_SLOT
                 && isBuildingItem(hand) && hand.getType()==type && stock.containsKey(type);
@@ -161,8 +198,34 @@ final class PlayerActions {
         }
     }
 
+    static boolean isWings(ItemStack item) {
+        return item!=null && item.getType()==Material.ELYTRA
+                && item.getItemMeta().getPersistentDataContainer().has(WINGS,PersistentDataType.BYTE);
+    }
+
+    void wings(Player p,boolean equip) {
+        if(equip==wearingWings) return;
+        var inventory=p.getInventory();
+        if(equip) {
+            previousChest=inventory.getChestplate();
+            var wings=new ItemStack(Material.ELYTRA);
+            var meta=wings.getItemMeta();
+            meta.setUnbreakable(true);
+            meta.getPersistentDataContainer().set(WINGS,PersistentDataType.BYTE,(byte)1);
+            wings.setItemMeta(meta);
+            inventory.setChestplate(wings);
+        } else {
+            if(p.isGliding()) p.setGliding(false);
+            inventory.setChestplate(previousChest);
+            previousChest=null;
+        }
+        wearingWings=equip;
+    }
+
     void clear(Player p) {
-        if(timeChanged) p.setPlayerTime(previousTime,relative);
+        wings(p,false);
+        timeChange=null;
+        if(timeChanged) TimeSync.set(p,previousTime,relative);
         if(weatherChanged) {
             if(previousWeather==null) p.resetPlayerWeather();
             else p.setPlayerWeather(previousWeather);

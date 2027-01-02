@@ -34,6 +34,26 @@ class ChartSourceTest {
         assertNotEquals(folder.revision(),edited.revision());
     }
 
+    @Test void interactionModePreservesOrderedScoreKeys() throws Exception {
+        var folder=Fixture.create(temp.resolve("modes"));
+        var file=folder.resolve("chart.json");
+        var old=Files.readString(file).replace("\"ms\":650", """
+                "condition":{"type":"break_block","pos":[3,0,0],"block":"glass"},"ms":650""");
+        Files.writeString(file,old);
+        assertEquals("fixture-play-3467993320",Chart.read(folder).scoreKey());
+        var keys=new HashSet<String>();
+        for(String mode:List.of("ordered","free","required","typo")) {
+            Files.writeString(file,old.replace("\"glass\"","\"glass\",\"mode\":\""+mode+"\""));
+            if(mode.equals("typo")) {
+                assertThrows(IOException.class,()->Chart.read(folder));
+                continue;
+            }
+            var key=Chart.read(folder).scoreKey();
+            assertTrue(keys.add(key));
+            if(mode.equals("ordered")) assertEquals("fixture-play-3467993320",key);
+        }
+    }
+
     @Test void duplicateIdsNeverWinByDirectoryOrder() throws Exception {
         var root=temp.resolve("charts");
         var dir=Fixture.create(root.resolve("folder"));

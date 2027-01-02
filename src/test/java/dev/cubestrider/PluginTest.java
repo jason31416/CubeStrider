@@ -305,7 +305,156 @@ class PluginTest {
         Files.writeString(registry,"");
         assertNull(CubeStrider.archiveStaleArena(arena));
     }
-    @Test void interactionStockAndRetry(@TempDir Path dir) throws Exception {
+    @Test void aimingSelectsFreeOrOrderedMaterialBeforePlacement(@TempDir Path dir) throws Exception {
+        var chart=Fixture.create(dir.resolve("aim"));
+        Files.writeString(chart.resolve("chart.json"),"""
+            {"title":"Aim","formatVersion":2,
+             "notes":[{"ms":0,"pos":[0,0,0],"radius":1,"audio":"0.ogg"},
+                      {"ms":500,"landing":500,"pos":[0,0,0],"radius":2,
+                       "condition":{"type":"place_block","pos":[1,0,0],"block":"stone"}},
+                      {"ms":800,"landing":800,"pos":[0,0,0],"radius":2,
+                       "condition":{"type":"place_block","mode":"free","pos":[-1,0,0],"block":"glass"}},
+                      {"ms":1300,"landing":1300,"pos":[3,0,0],"radius":0.8}],
+             "events":[{"ms":0,"pos":[0,0,0],"block":"gold_block"},
+                       {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}},
+                       {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"glass","amount":1}}]}
+            """);
+        var lane=new Lane(server.getWorld("lobby"),36,Chart.load(chart));
+        while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
+        var p=new WatchTest.Viewer(server,"Aim");
+        var run=new Run(p,lane,lang,new AudioMix(),s->{});
+        assertTrue(run.enter());
+        run.jump(p.getLocation(),0);
+        var base=lane.surface(0,-1,0).getBlock();
+        var pose=p.getLocation();
+        pose.setYaw(-90);
+        p.teleport(pose);
+        run.tick(100);
+        assertEquals(Material.STONE,p.getInventory().getItemInMainHand().getType());
+        assertTrue(run.interact(base,org.bukkit.block.BlockFace.EAST,false,100));
+        pose.setYaw(90);
+        p.teleport(pose);
+        run.tick(200);
+        assertEquals(Material.GLASS,p.getInventory().getItemInMainHand().getType());
+        assertTrue(run.interact(base,org.bukkit.block.BlockFace.WEST,false,200));
+        assertEquals(1,run.nextTarget());
+        run.stop();
+    }
+
+    @Test void repeatedGlassUsesItsRevealAndSkippedPlacementKeepsStock(@TempDir Path dir) throws Exception {
+        var chart=Fixture.create(dir.resolve("repeated"));
+        Files.writeString(chart.resolve("chart.json"),"""
+            {"title":"Reveals","formatVersion":2,
+             "notes":[{"ms":0,"pos":[0,0,0],"radius":1,"audio":"0.ogg"},
+                      {"ms":300,"landing":300,"pos":[0,0,0],"radius":2,
+                       "condition":{"type":"break_block","mode":"free","pos":[1,1,0],"block":"glass"}},
+                      {"ms":1800,"landing":1800,"pos":[0,0,0],"radius":2,
+                       "condition":{"type":"break_block","mode":"free","pos":[1,1,0],"block":"glass"}},
+                      {"ms":1850,"landing":1850,"pos":[0,0,0],"radius":2,
+                       "condition":{"type":"place_block","mode":"free","pos":[1,0,0],"block":"stone"}},
+                      {"ms":1950,"landing":1950,"pos":[2,0,0],"radius":0.8,"audio":"1950.ogg"},
+                      {"ms":2500,"landing":2500,"pos":[5,0,0],"radius":0.8}],
+             "events":[{"ms":0,"pos":[1,1,0],"block":"glass"},
+                       {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}},
+                       {"ms":1500,"pos":[1,1,0],"block":"glass"},
+                       {"ms":1850,"pos":[1,2,0],"trigger":3,"block":"gold_block"}]}
+            """);
+        var lane=new Lane(server.getWorld("lobby"),35,Chart.load(chart));
+        while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
+        var p=new WatchTest.Viewer(server,"Clicker");
+        var run=new Run(p,lane,lang,new AudioMix(),s->{});
+        assertTrue(run.enter());
+        run.jump(p.getLocation(),0);
+        var glass=lane.surface(1,0,0).getBlock();
+        run.tick(1400);
+        run.interact(glass,org.bukkit.block.BlockFace.UP,true,1400);
+        assertTrue(glass.getType().isAir());
+        assertEquals(0,run.score().perfect());
+        assertEquals(1,run.score().miss());
+        run.tick(1800);
+        assertEquals(Material.GLASS,glass.getType());
+        run.interact(glass,org.bukkit.block.BlockFace.UP,true,1800);
+        assertTrue(glass.getType().isAir());
+        assertEquals(1,run.score().perfect());
+        run.ground(lane.surface(2,0,0),1950);
+        assertEquals(2,run.score().miss());
+        assertTrue(run.retry(false));
+        assertTrue(glass.getType().isAir());
+        assertTrue(lane.surface(1,-1,0).getBlock().getType().isAir());
+        assertTrue(lane.surface(1,1,0).getBlock().getType().isAir());
+        var item=p.getInventory().getItemInMainHand();
+        assertEquals(Material.STONE,item.getType());
+        assertEquals(1,item.getAmount());
+        run.stop();
+    }
+
+    @Test void lateBreakStillOpensGateAndRetainsCheckpointOutcome(@TempDir Path dir) throws Exception {
+        var chart=Fixture.create(dir.resolve("free"));
+        Files.writeString(chart.resolve("chart.json"),"""
+            {"title":"Glass","formatVersion":2,
+             "notes":[{"ms":0,"pos":[0,0,0],"radius":1,"audio":"0.ogg"},
+                      {"ms":500,"landing":500,"pos":[0,0,0],"radius":3,
+                       "condition":{"type":"break_block","mode":"free","pos":[1,1,0],"block":"glass"}},
+                      {"ms":850,"landing":850,"pos":[2,0,0],"radius":0.8},
+                      {"ms":1700,"landing":1700,"pos":[2,0,0],"radius":2,
+                       "condition":{"type":"interact","mode":"free","pos":[2,0,0]}},
+                      {"ms":1950,"landing":1950,"pos":[3,0,0],"radius":0.8,"audio":"1950.ogg"},
+                      {"ms":2500,"landing":2500,"pos":[5,0,0],"radius":0.8}],
+             "events":[{"ms":0,"pos":[1,1,0],"block":"glass"},
+                       {"ms":0,"pos":[2,0,0],"block":"stone"},
+                       {"ms":500,"pos":[3,0,0],"trigger":1,"block":"gold_block"},
+                       {"ms":500,"pos":[3,1,0],"trigger":1,"on":"hit","block":"diamond_block"},
+                       {"ms":1700,"pos":[2,1,0],"trigger":3,"block":"emerald_block"}]}
+            """);
+        var lane=new Lane(server.getWorld("lobby"),31,Chart.load(chart));
+        while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
+        var p=new WatchTest.Viewer(server,"Breaker");
+        var run=new Run(p,lane,lang,new AudioMix(),s->{});
+        assertTrue(run.enter());
+        var glass=lane.surface(1,0,0).getBlock();
+        var gate=lane.surface(3,-1,0).getBlock();
+        var face=org.bukkit.block.BlockFace.UP;
+        run.jump(p.getLocation(),0);
+        p.teleport(lane.surface(2,0,0));
+        run.ground(p.getLocation(),850);
+        assertEquals(1,run.score().perfect());
+        assertEquals(0,run.score().miss());
+        run.tick(1501);
+        assertEquals(1,run.score().miss());
+        assertEquals(Material.GLASS,glass.getType());
+        assertTrue(gate.getType().isAir());
+        run.interact(glass,face,true,1550);
+        run.tick(1550);
+        assertTrue(glass.getType().isAir());
+        assertEquals(Material.GOLD_BLOCK,gate.getType());
+        assertTrue(gate.getRelative(face).getType().isAir());
+        assertEquals(1,run.score().miss());
+        p.teleport(lane.surface(3,0,0));
+        run.ground(p.getLocation(),1950);
+        assertEquals(4,run.checkpoint());
+        assertEquals(2,run.score().miss());
+        assertTrue(run.retry(false));
+        assertTrue(glass.getType().isAir());
+        assertEquals(Material.GOLD_BLOCK,gate.getType());
+        assertTrue(gate.getRelative(face).getType().isAir());
+        assertTrue(lane.surface(2,0,0).getBlock().getType().isAir());
+        assertTrue(run.retry(true));
+        assertEquals(Material.GLASS,glass.getType());
+        run.jump(p.getLocation(),3000);
+        run.interact(lane.surface(2,-1,0).getBlock(),face,false,3200);
+        run.tick(3200);
+        assertEquals(Material.EMERALD_BLOCK,lane.surface(2,0,0).getBlock().getType());
+        assertEquals(1,run.score().miss());
+        run.interact(glass,face,true,3500);
+        run.tick(3500);
+        assertEquals(Material.DIAMOND_BLOCK,gate.getRelative(face).getType());
+        assertEquals(1,run.score().perfect());
+        run.stop();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"ordered","free","required"})
+    void interactionStockAndRetry(String mode,@TempDir Path dir) throws Exception {
         Path demo=Files.createDirectory(dir.resolve("demo"));
         Files.copy(worlds.resolve("fixture/0.ogg"),demo.resolve("theme.ogg"));
         Files.writeString(demo.resolve("chart.json"),"""
@@ -316,11 +465,11 @@ class PluginTest {
                       {"ms":1600,"landing":1600,"pos":[3,0,0],"radius":1,"condition":{"type":"enter","pos":[3,1,0],"to":[3,2,0]}}],
              "events":[{"ms":0,"pos":[0,0,0],"block":"gold_block"},
                        {"ms":0,"pos":[0,0,0],"action":{"type":"give","item":"stone","amount":1}}]}
-            """);
+            """.replace("\"type\":\"place_block\"", "\"type\":\"place_block\",\"mode\":\""+mode+"\""));
         var song=Chart.load(demo);
-        var lane=new Lane(server.getWorld("lobby"),19,song);
+        var lane=new Lane(server.getWorld("lobby"),32+List.of("ordered","free","required").indexOf(mode),song);
         while(!lane.prepare(System.nanoTime()+5_000_000L)) {}
-        var p=new PlayerMock(server,"Builder") {
+        var p=new PlayerMock(server,"Builder"+mode) {
             @Override public void playSound(Entity source,String sound,SoundCategory category,float volume,float pitch) {}
             @Override public void stopSound(String sound,SoundCategory category) {}
             @Override public <T> void spawnParticle(Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,T data) {}

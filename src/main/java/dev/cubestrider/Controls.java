@@ -51,7 +51,7 @@ final class Controls implements Listener {
         return item.getItemMeta().getPersistentDataContainer().get(key,PersistentDataType.STRING);
     }
     private boolean locked(ItemStack item) {
-        return action(item)!=null || PlayerActions.isBuildingItem(item);
+        return action(item)!=null || PlayerActions.isBuildingItem(item) || PlayerActions.isWings(item);
     }
     private void clear(Player p) {
         var inv=p.getInventory();

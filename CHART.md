@@ -61,7 +61,7 @@ Save a single JSON object. Times are integer milliseconds measured from the begi
 | `bpm` | Positive number. A missing or nonpositive value disables beat countdowns. |
 | `duration` | Optional song length in ms including the tail. The normal runner uses a short finish hold when omitted. |
 | `offset` | Required minimum block position for `map.schem`. The local schematic cell `[0,0,0]` maps here. |
-| `environment` | Optional object with `time` and/or `weather`. Omitted settings inherit the current scene defaults. |
+| `environment` | Optional object with `time` and/or `weather`. Omitted settings inherit the current scene defaults. A time transition here starts at song time zero. |
 | `guide` | Optional array of waypoints, generated from targets if empty. |
 | `events`, `displays` | Arrays of timed cues, empty by default. The server sorts each by `ms`. Ordering among simultaneous cues follows file order. |
 | `scoreVersion` | Optional leaderboard season string, detailed below. |
@@ -71,14 +71,14 @@ Save a single JSON object. Times are integer milliseconds measured from the begi
 | Note field | Meaning |
 | --- | --- |
 | `ms` | Required departure time. The first is zero. Use the arrival time for an immediate jump or the final target. |
-| `pos`, `radius` | Required position and horizontal tolerance in blocks, `0 < radius <= 32`. A regular landing is tested on the top surface. |
+| `pos`, `radius` | Required position and tolerance in blocks, `0 < radius <= 32`. Regular landings use the horizontal top surface. Glide rings use a circular opening in an oriented plane. |
 | `landing` | Arrival time. Supply on every target after the start for arrival scoring. Each must satisfy `previous.ms < landing <= ms`. |
 | `checkpoint` | Defaults to true when the note has `audio`, false otherwise. With explicit tracks set this flag separately. The start must be a checkpoint. The finish must be required and have this flag false. |
 | `audio` | Optional filename for the implicit track list. Every checkpoint requires an exact track start at its departure time. |
 | `yaw`, `pitch` | Respawn orientation in degrees, defaulting to 0 and 23. South is yaw 0, east −90, west 90 and north 180. Positive pitch looks downward. |
 | `grace` | Optional integer ms extending guide timing, default zero. |
 | `optional` | Defaults to false. Only intermediate targets with `landing` and no save may be optional. |
-| `condition` | Optional object with `type`, `pos`, optional `block` and for `enter` an inclusive `to`. Conditions require arrival timing. |
+| `condition` | Optional object with `type`, `pos`, optional `block` and for `enter` an inclusive `to`. A `ring` uses the note's own `pos`. Conditions require arrival timing. |
 
 A guide waypoint contains `ms`, `pos` and optional `jump`, `stop`, `velocity`, `kind`, `section` and `optional`. Use strictly increasing nonnegative times. End with `jump: false`. The defaults for flags are false. A positive velocity specifies initial vertical blocks per tick. Use `0.42` for an ordinary jump. Use strings for annotations. The kinds `rest`, `stop`, `hold` and `wait` also signal a pause. For an interaction in midair, include a separate note for the click and guide the runner directly from takeoff to physical landing.
 
@@ -135,7 +135,7 @@ Supply integer ms, pos and one operation. Both events and displays accept option
 | block | Vanilla block state. Use air to remove it and a separate sound event for break audio. |
 | particle | A Bukkit particle requiring no extra data, or minecraft:dust with decimal rgb. Set count to 1–128. Shapes include point, cloud, sphere, ring and vertical line. Set spread in [0,64] and speed in [0,5]. Both default to zero. With both particle and shape omitted the server draws dust with spread 0.32. The default rgb is black. The scene budget is 160 particles per player per tick. Events over 150 ms late are skipped for particles and sounds. |
 | sound | A lowercase vanilla key using letters, digits, underscores, dots, colons or hyphens, such as minecraft:block.glass.break or a local file such as bell.ogg. Volume defaults to 1 and allows 0–4. Pitch defaults to 1 and must be positive and at most 2. |
-| environment | Set time to 0–23999 or weather to clear or rain. Either or both can change throughout a song. |
+| environment | Set time to 0–23999 or weather to clear or rain. Use optional `duration` and `easing` for a gradual time change. |
 | message | Runner-only chat text (1–512 characters). Supports MiniMessage colors, decorations and reset. Use pos [0,0,0] and omit space. |
 | action | Player actions listed below. Run-local effects clear on retry or exit. |
 
@@ -152,9 +152,19 @@ The default space is map, relative to block centers. For player space use [right
 
 Place extra client assets under assets/namespace/. Use lowercase letters, digits, underscores, dots and hyphens for each path component. Place local sound event Vorbis files beside chart.json. The plugin reserves assets/cubestrider/sounds.json and the sounds folder in that namespace. The pack-cache directory is safe to rebuild offline.
 
+### Sky time transitions
+
+Use `environment.duration` in milliseconds to advance the sky from the current time to `environment.time`. Omit duration or set it to zero for an immediate change. Weather takes effect when the cue fires. A weather-only cue lets the current time transition continue.
+
+~~~json
+{"ms":30000,"pos":[0,0,0],"environment":{"time":1000,"duration":8000,"easing":"smooth"}}
+~~~
+
+Starting at 18000, this cue moves forward through 23999 and 0 to reach 1000 at 38000 ms. Equal endpoints hold the time steady. Choose `smooth` (default), `linear`, `inOutSine`, `outCubic` or `step`. A new time cue starts from the value reached at that instant. Triggered transitions start at the actual trigger plus its delay. Checkpoint retries and autoplay seeks reconstruct the sky at the checkpoint's song time using authored cue times.
+
 ## Interactions and checkpoints
 
-Use condition for interaction targets. Required interactions must be completed in order. Use the main hand. For place_block the clicked face must lead to the exact destination. Give matching blocks before the jump. A successful vanilla placement in the empty target cell consumes one block and resolves the interaction. Use a separate landing note to score the subsequent landing. Use solid supports, allow Survival reach and player clearance, and avoid multi-block placements. Clicks, placement and removal require the player to be within radius of the target pad surface.
+Use condition for interaction targets. The default mode is ordered. Use the main hand. For place_block the clicked face must lead to the exact destination. Give matching blocks before the jump. A successful vanilla placement in the empty target cell consumes one block and resolves the interaction. Use a separate landing note to score the subsequent landing. Use solid supports, allow Survival reach and player clearance, and avoid multi-block placements. Clicks, placement and removal require the player to be within radius of the target pad surface.
 
 ~~~json
 {"ms": 100, "pos": [0,0,0], "action": {"type":"give", "item":"stone", "amount":1}}
@@ -166,7 +176,37 @@ Use condition for interaction targets. Required interactions must be completed i
 
 Use break_block for left-click removal or interact for right-click activation. Both accept an optional block filter. For enter, pos and to describe an inclusive region checked against the player's feet, including airborne positions. Interaction targets cannot be checkpoints.
 
-Retries restore blocks, environment and the building stack at the checkpoint time. Required edits are treated as completed. Temporary optional edits do not persist across checkpoints. Keep the required path independent of optional actions. Prior impulses, sounds, teleports and effects do not replay. Retrigger necessary effects on checkpoint departure.
+For a break_block, place_block or interact between the start and finish, choose a condition.mode.
+
+| mode | When the action is available | Route progress |
+| --- | --- | --- |
+| ordered (default) | At the current target | Blocks later landings unless optional |
+| free | Throughout the current checkpoint segment | Later landings can proceed |
+| required | Throughout the current checkpoint segment | Blocks later landings until activated, even on a MISS |
+
+For example, `"condition":{"type":"break_block","pos":[3,1,0],"block":"glass","mode":"free"}` lets a player break the glass before the preceding landing or after the next one. The target must exist and be in reach. For repeated matching cells, a scheduled reappearance separates successive breaks. Otherwise the closest landing time owns the click. Each occurrence activates once. The segment starts when play begins or the preceding checkpoint is reached. It ends on reaching the next checkpoint or finish. Charts using these modes require each checkpoint in sequence.
+
+Score each independent action against landing. An error beyond 1000 ms costs the full value. A missed deadline or closing the segment settles a pending score once. A player can still activate a timed-out action until the segment closes. Only an actual activation sends contact. Only a scored timing inside the window sends hit. Use contact to reveal a platform even after a MISS. Use optional=true for an unscored action that leaves combo intact. In required mode the action still gates progress.
+
+Retries restore blocks, environment and the building stack at the checkpoint time. Ordered required edits are treated as completed. Independent edits and their contact or hit events follow the actual outcomes of the saved segment. Temporary optional edits do not persist across checkpoints. Keep the required path independent of optional actions. Prior impulses, sounds, teleports and effects do not replay. Retrigger necessary effects on checkpoint departure.
+
+## Elytra gliding
+
+Use one or more consecutive `ring` notes between two physical pads. Build both pads and leave the openings clear. The launch pad equips temporary elytra. The player jumps and presses jump again in the air to open them. Set `deploy` on the first ring to `"auto"` for automatic deployment on descent, or omit it for `"manual"`. Vanilla gliding controls speed and direction. Landing on the designated pad ends the flight and restores the chest slot.
+
+~~~json
+[
+  {"ms":0,"pos":[0,20,0],"radius":1,"checkpoint":true},
+  {"ms":1500,"landing":1500,"pos":[14,13,0],"radius":3,"condition":{"type":"ring","deploy":"manual"}},
+  {"ms":3000,"landing":3000,"pos":[34,8,4],"radius":3,"condition":{"type":"ring","mode":"free"}},
+  {"ms":4500,"landing":4500,"pos":[56,4,5],"radius":3,"condition":{"type":"ring","normal":[1,0,0]}},
+  {"ms":6000,"landing":6000,"pos":[76,0,5],"radius":2}
+]
+~~~
+
+Each ring is an intermediate target with `landing == ms`. Put checkpoints on pads. The center uses the same top-face coordinates as a pad, one block above the base Y of `pos` and centered on X and Z. The forward direction defaults to the vector from the preceding target to the center. Set `normal` to a nonzero [x,y,z] vector to orient the opening explicitly. Only a forward crossing through the disc while gliding counts. The server interpolates the crossing time along the movement segment.
+
+Rings are required in order by default. Crossing a required ring advances the route even on a timing MISS. Landing beyond a missing required ring cannot finish the flight. Set `mode` to `"free"` to allow skipping a ring. Passing a later ring or landing closes skipped free rings with a MISS. Set `optional: true` on the note to exclude it from scoring independently of its route requirement. Use `contact` for any successful crossing and `hit` for crossings inside the scoring window. The regular fall check uses center Y minus radius for each scored ring.
 
 ## Displays
 

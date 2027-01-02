@@ -21,8 +21,10 @@ final class Lane {
     final List<Watch> viewers=new ArrayList<>();
     private final org.bukkit.util.BoundingBox bounds;
     final StageLights lights;
+    private final List<ParticlePath.Emitter> emitters=new ArrayList<>();
     final PlayerActions actions=new PlayerActions();
     private final Map<Pos,BlockData> current = new HashMap<>();
+    final Map<Integer,GlideRing> rings=new HashMap<>();
     private final Map<Integer,List<Event>> previews=new HashMap<>();
     private final Set<Event> revealed=new HashSet<>();
     private final Iterator<Map.Entry<Pos,BlockData>> building;
@@ -38,7 +40,17 @@ final class Lane {
         lights=new StageLights(this);
         z = STRIDE*index;
         bounds=org.bukkit.util.BoundingBox.of(song.chart().notes().isEmpty()?surface(0,0,0):spawn(song.chart().notes().getFirst()),1,1,1);
-        for(var note:song.chart().notes()) bounds.union(spawn(note));
+        var notes=song.chart().notes();
+        for(int i=0;i<notes.size();i++) {
+            Note note=notes.get(i);
+            Location center=spawn(note);
+            bounds.union(center);
+            if(!note.ring()) continue;
+            double[] normal=note.condition().normal();
+            var direction=normal==null ? center.toVector().subtract(spawn(notes.get(i-1)).toVector())
+                    : new org.bukkit.util.Vector(normal[0],normal[1],normal[2]);
+            rings.put(i,new GlideRing(center,note.radius(),direction));
+        }
         bounds.expand(32,24,32);
         building = song.scene().entrySet().iterator();
         for(var n:song.chart().notes()) if(n.condition()!=null && n.condition().type().endsWith("_block"))
@@ -61,7 +73,7 @@ final class Lane {
                 continue;
             }
             if(!restoringStart) {
-                planSeek(0);
+                planSeek(0,null);
                 restoringStart=true;
             }
             if(changes.isEmpty()) return true;
@@ -71,6 +83,7 @@ final class Lane {
     }
 
     void release() {
+        emitters.clear();
         timeline.seek(0);
         revealed.clear();
         changes.clear();
@@ -86,6 +99,12 @@ final class Lane {
     void particle(Player runner,Particle type,double x,double y,double z,int count,double dx,double dy,double dz,double speed,Object data) {
         runner.spawnParticle(type,x,y,z,count,dx,dy,dz,speed,data);
         for(int i=0;i<viewers.size();i++) viewers.get(i).player.spawnParticle(type,x,y,z,count,dx,dy,dz,speed,data);
+    }
+
+    // Distant world-space curves can extend beyond the normal particle clipping distance.
+    void pathParticle(Player runner,Particle type,double x,double y,double z,double dx,double dy,double dz,double speed,Object data) {
+        runner.spawnParticle(type,x,y,z,0,dx,dy,dz,speed,data,true);
+        for(Watch viewer:viewers) viewer.player.spawnParticle(type,x,y,z,0,dx,dy,dz,speed,data,true);
     }
 
     Location surface(double x,double y,double localZ) {
@@ -131,11 +150,16 @@ final class Lane {
 
     // Seek by folding the block timeline, skipping expired particles and intermediate writes.
     void seek(int ms) {
-        planSeek(ms);
+        seek(ms,null);
+    }
+
+    void seek(int ms,Attempt attempt) {
+        planSeek(ms,attempt);
         while(!changes.isEmpty()) applyChange();
     }
 
-    private void planSeek(int ms) {
+    private void planSeek(int ms,Attempt attempt) {
+        emitters.clear();
         changes.clear();
         timeline.seek(ms);
         lights.clear();
@@ -144,12 +168,12 @@ final class Lane {
         int noteIndex=1;
         for(Event e:song.chart().events()) {
             if(e.ms()>ms) break;
-            if(e.block()==null) continue;
-            noteIndex=restoreInteractions(target,noteIndex,e.ms());
+            if(e.block()==null || (attempt!=null && !attempt.shouldRestore(e))) continue;
+            noteIndex=restoreInteractions(target,noteIndex,e.ms(),attempt);
             if(e.trigger()==null || e.ms()<ms || !e.signal().equals("jump"))
                 target.put(Pos.at(e.pos()),song.states().get(e.block()));
         }
-        restoreInteractions(target,noteIndex,ms);
+        restoreInteractions(target,noteIndex,ms,attempt);
         current.forEach((p,state)->{
             var next=target.get(p);
             if(state==null || state!=next) changes.addLast(new Change(p,next));
@@ -157,12 +181,13 @@ final class Lane {
         target.forEach((p,state)->{ if(!current.containsKey(p)) changes.addLast(new Change(p,state)); });
     }
 
-    private int restoreInteractions(Map<Pos,BlockData> target,int index,int ms) {
+    private int restoreInteractions(Map<Pos,BlockData> target,int index,int ms,Attempt attempt) {
         var notes=song.chart().notes();
         while(index<notes.size() && notes.get(index).ms()<ms) {
             var n=notes.get(index++);
             var q=n.condition();
             if(n.optional() || q==null) continue;
+            if(n.independent() && attempt!=null && !attempt.activated(index-1)) continue;
             if(q.type().equals("place_block")) target.put(Pos.at(q.pos()),song.states().get(q.block()));
             if(q.type().equals("break_block")) target.put(Pos.at(q.pos()),Material.AIR.createBlockData());
         }
@@ -191,6 +216,10 @@ final class Lane {
                 current.put(p,data);
             }
         }
+    }
+
+    boolean visible(Event event,int ms) {
+        return event.ms()<=ms || revealed.contains(event);
     }
 
     void jump(int index,int ms,Player player) {
@@ -241,11 +270,15 @@ final class Lane {
             Event e=(Event)cue;
             if(revealed.remove(e)) return;
             if(e.block()!=null) change(Pos.at(e.pos()),song.states().get(e.block()));
-            else if(e.environment()!=null) actions.environment(player,e.environment());
+            else if(e.environment()!=null) actions.environment(player,e.environment(),due);
             else if(e.action()!=null) {
                 if(demoEye==null || PlayerActions.isStock(e.action())) actions.apply(this,player,e);
             }
             else if(e.message()!=null) player.sendMessage(CHAT.deserialize(e.message()));
+            else if(e.path()!=null) {
+                if((long)due+e.path().duration()>ms)
+                    emitters.add(new ParticlePath.Emitter(this,player,e,due));
+            }
             else if(ms-due<150) {
                 if(e.sound()!=null) actions.sound(this,player,e);
                 else if(budget>=e.count()) {
@@ -254,5 +287,14 @@ final class Lane {
                 }
             }
         });
+        if(!emitters.isEmpty()) {
+            Location eye=demoEye==null?player.getEyeLocation():demoEye;
+            for(var it=emitters.iterator();it.hasNext();) {
+                var emitter=it.next();
+                if(emitter.expired(ms)) it.remove();
+                else if(budget>0) budget-=emitter.draw(this,player,eye,ms,budget);
+            }
+        }
+        actions.updateTime(player,ms);
     }
 }

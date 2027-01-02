@@ -1,6 +1,7 @@
 package dev.cubestrider;
 
 import java.util.*;
+import dev.cubestrider.Chart.Note;
 import java.nio.file.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -15,6 +16,67 @@ class AttemptTest {
         return new Attempt(List.of(note(0,null,true),note(1200,1200,false),note(2400,2400,true),
                 note(3700,3600,false),note(4800,4800,false),note(6000,6000,false)));
     }
+    private static Note interaction(int ms,String mode,boolean optional) {
+        var condition=new Chart.Condition("interact",new int[3],null,null,mode);
+        return new Note(ms,new int[3],2,null,0,ms,0,optional,condition,null,null);
+    }
+
+    @Test void freeActionsDoNotConsumeEarlierPadsOrScoreTwice() {
+        var a=new Attempt(List.of(note(0,null,true),note(500,500,false),interaction(900,"free",false),
+                interaction(1100,"free",true),note(1300,1300,false),note(1800,1800,false)));
+        a.startOnMovement(0);
+        assertEquals(EARLY,a.activate(2,300));
+        assertEquals(1,a.next());
+        assertEquals(PERFECT,a.land(1,500));
+        assertEquals(4,a.next());
+        assertEquals(IGNORED,a.activate(2,900));
+        assertEquals(PERFECT,a.land(4,1300));
+        assertEquals(PERFECT,a.activate(3,1350));
+        assertEquals(3,a.combo());
+        assertEquals(PERFECT,a.land(5,1800));
+        assertEquals(new Attempt.Score(875000,3,1,0,0,4,0,0),a.score());
+    }
+
+    @Test void requiredGatesUntilContactEvenAfterTimeout() {
+        var a=new Attempt(List.of(note(0,null,true),note(400,400,false),interaction(600,"required",false),
+                note(1800,1800,false),note(2100,2100,false)));
+        a.startOnMovement(0);
+        assertEquals(PERFECT,a.land(1,400));
+        assertEquals(0,a.expire(1600));
+        assertEquals(1,a.expire(1601));
+        assertEquals(0,a.combo());
+        assertEquals(IGNORED,a.land(3,1700));
+        assertEquals(IGNORED,a.activate(2,1750));
+        assertTrue(a.activated(2));
+        assertEquals(PERFECT,a.land(3,1800));
+        assertEquals(0,a.expire(1810));
+        assertEquals(1,a.score().miss());
+        a.reset(false);
+        a.startOnMovement(2000);
+        assertEquals(PERFECT,a.activate(2,2350));
+        assertEquals(PERFECT,a.land(1,2400));
+        assertEquals(3,a.next());
+        assertEquals(0,a.score().miss());
+    }
+
+    @Test void checkpointAndFinishSettleOnlyTheirOwnSegment() {
+        var a=new Attempt(List.of(note(0,null,true),interaction(500,"free",false),note(700,700,true),
+                interaction(900,"free",false),interaction(1000,"free",true),note(1200,1200,false)));
+        a.startOnMovement(0);
+        assertEquals(IGNORED,a.activate(3,400));
+        assertEquals(PERFECT,a.land(2,700));
+        assertEquals(1,a.score().miss());
+        assertEquals(IGNORED,a.activate(1,750));
+        assertEquals(PERFECT,a.activate(3,900));
+        a.reset(false);
+        a.startOnMovement(2000);
+        assertEquals(1,a.score().perfect());
+        assertTrue(a.available(3));
+        assertEquals(PERFECT,a.land(5,2500));
+        assertEquals(2,a.score().miss());
+        assertEquals(1000000,a.maxPoints());
+    }
+
     @Test void boundariesAndFirstContact() {
         for(int d:new int[]{-1001,-1000,-501,-500,-100,0,100,500,501,1000,1001}) {
             var a=route();

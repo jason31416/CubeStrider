@@ -657,7 +657,7 @@ public class CubeStrider extends JavaPlugin implements Listener {
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void teleport(PlayerTeleportEvent e) {
         Run run=activeRun(e.getPlayer());
-        if(run!=null) run.clearEdgeTakeoff();
+        if(run!=null) run.teleported();
     }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();

@@ -89,14 +89,14 @@ final class Guide {
         this.continueMs=continueMs;
         List<Point> points=new ArrayList<>();
         Chart chart=lane.song.chart();
-        for(var w:chart.guide()) {
+        for(var w:chart.routeGuide()) {
             int[] p=w.pos();
             String kind=w.kind()==null?"":w.kind().toLowerCase(Locale.ROOT);
             boolean stop=w.stop() || List.of("stop","rest","hold","wait").contains(kind);
             points.add(new Point(w.ms(),p[0],p[1],p[2],w.jump(),w.velocity(),stop));
         }
         if(points.isEmpty()) {
-            var notes=chart.notes();
+            var notes=chart.notes().stream().filter(n->!n.independent()).toList();
             for(int i=0;i<notes.size();i++) {
                 var n=notes.get(i);
                 int[] p=n.pos();
@@ -216,10 +216,6 @@ final class Guide {
         if(path.isEmpty()) return;
         if(index>=path.size() || ms<path.get(index).ms()) index=0;
         while(index+1<path.size() && path.get(index+1).ms()<=ms) index++;
-        Integer paired=byNote.get(next);
-        boolean follow=paired!=null;
-        if(index+1==path.size() && !follow) return;
-
         if(running && firstRunningDraw) {
             firstRunningDraw=false;
             // A checkpoint retry can start exactly on a rest's departure beat.
@@ -231,6 +227,19 @@ final class Guide {
                 if(ms>rest.startMs && ms<rest.endMs) suppressedRest=rest.startMs;
             }
         }
+
+        if(lane.rings.containsKey(next)) {
+            drawGlide(next,ms);
+            if(running) drawRest(ms);
+            return;
+        }
+        if(next<lane.song.chart().notes().size() && lane.rings.containsKey(next-1)) {
+            drawLanding(lane.song.chart().notes().get(next),ms);
+            return;
+        }
+        Integer paired=byNote.get(next);
+        boolean follow=paired!=null;
+        if(index+1==path.size() && !follow) return;
 
         // Exactly one landing ring. Gold marks the actual hit window, never just the preview.
         int current=follow?paired:currentJump(ms);
@@ -249,19 +258,53 @@ final class Guide {
             }
         }
 
-        if(follow && current+1<jumps.size()) drawSecond(jumps.get(current+1));
-        if(running) {
-            Rest rest=restAt(ms);
-            if(rest!=null) {
-                int number=rest.startMs==suppressedRest?0:countdownNumber(rest,ms);
-                if(number>0) drawNumber(number,rest);
-                else drawStop(rest);
+        if(follow && lane.rings.containsKey(next+1)) drawGlide(next+1,ms);
+        else if(follow && current+1<jumps.size()) drawSecond(jumps.get(current+1));
+        if(running) drawRest(ms);
+    }
+
+    private void drawRest(int ms) {
+        Rest rest=restAt(ms);
+        if(rest!=null) {
+            int number=rest.startMs==suppressedRest?0:countdownNumber(rest,ms);
+            if(number>0) drawNumber(number,rest);
+            else drawStop(rest);
+        }
+        Rest left=departureAt(ms);
+        if(left!=null && left.endMs!=suppressedDeparture) {
+            double progress=(ms-left.endMs)/(double)GO_WINDOW;
+            drawGo(left,progress);
+        }
+    }
+
+    private void drawGlide(int next,int ms) {
+        var notes=lane.song.chart().notes();
+        for(int i=next;i<next+3;i++) {
+            GlideRing ring=lane.rings.get(i);
+            if(ring==null) {
+                drawLanding(notes.get(i),ms);
+                break;
             }
-            Rest left=departureAt(ms);
-            if(left!=null && left.endMs!=suppressedDeparture) {
-                double progress=(ms-left.endMs)/(double)GO_WINDOW;
-                drawGo(left,progress);
-            }
+            Chart.Note n=notes.get(i);
+            int color=i==next ? CYAN : SECOND;
+            if(!n.blocksRoute()) color=MINT;
+            if(inWindow(n,ms)) color=GOLD;
+            int dots=i==next ? RING_DOTS : RING_DOTS/2;
+            for(int k=0;k<dots;k++) dot(ring.point(k*2*Math.PI/dots),color);
+        }
+    }
+
+    private boolean inWindow(Chart.Note note,int ms) {
+        long delta=(long)ms-note.landing();
+        return delta>=-note.earlyWindow(hitWindow) && delta<=note.lateWindow(hitWindow,continueMs);
+    }
+
+    private void drawLanding(Chart.Note pad,int ms) {
+        Location center=at(pad.pos()).add(0,.12,0);
+        int color=inWindow(pad,ms) ? GOLD : CYAN;
+        for(int k=0;k<RING_DOTS;k++) {
+            double angle=k*2*Math.PI/RING_DOTS;
+            dot(center.clone().add(pad.radius()*Math.cos(angle),0,pad.radius()*Math.sin(angle)),color);
         }
     }
 
@@ -414,6 +457,24 @@ final class Guide {
         lane.particle(player,Particle.DUST,l.getX(),l.getY(),l.getZ(),count,0,0,0,0,new Particle.DustOptions(Color.fromRGB(rgb),size));
     }
 
+    void interactions(Attempt attempt,int ms) {
+        var notes=lane.song.chart().notes();
+        Location eye=lane.demoEye==null ? player.getEyeLocation() : lane.demoEye;
+        for(int i=attempt.nextInteraction(0);i>=0;i=attempt.nextInteraction(i+1)) {
+            Chart.Note n=notes.get(i);
+            long delta=(long)ms-n.landing();
+            if(delta < -RING_LEAD_MS) break;
+            if(!attempt.available(i)) continue;
+            Location center=at(n.condition().pos());
+            if(center.distanceSquared(eye)>64) continue;
+            int color=delta>Attempt.LIMIT_MS ? WAIT : Math.abs(delta)<=hitWindow ? GOLD : CYAN;
+            for(int k=0;k<8;k++) {
+                double angle=k*Math.PI/4;
+                dot(center.clone().add(.58*Math.cos(angle),.06,.58*Math.sin(angle)),color);
+            }
+        }
+    }
+
     private void dot(Location l,int rgb) {
         // A short lifetime keeps previous ring radii and old route dots from obscuring new cues.
         lane.particle(player,Particle.TRAIL,l.getX(),l.getY(),l.getZ(),1,0,0,0,0,
@@ -426,6 +487,15 @@ final class Guide {
     }
 
     void hit(Chart.Note n,long now) {
+        if(n.ring()) {
+            resolve(n);
+            burst(at(n.pos()),MINT,12);
+            return;
+        }
+        if(n.independent()) {
+            burst(at(n.condition().pos()),MINT,8);
+            return;
+        }
         Location target=at(n.pos());
         if(n.landing()!=null) {
             resolvedThroughMs=Math.max(resolvedThroughMs,n.landing());
@@ -475,10 +545,10 @@ final class Guide {
     }
 
     void resolve(Chart.Note n) {
-        if(n.landing()!=null) resolvedThroughMs=Math.max(resolvedThroughMs,n.landing());
+        if(!n.independent() && n.landing()!=null) resolvedThroughMs=Math.max(resolvedThroughMs,n.landing());
     }
 
-    void touch(Chart.Note n) { burst(at(n.pos()),n.checkpoint()?GOLD:CYAN,8); }
+    void touch(Chart.Note n) { burst(at(n.independent()?n.condition().pos():n.pos()),n.checkpoint()?GOLD:CYAN,8); }
 
     private void burst(Location target,int rgb,int count) {
         lane.particle(player,Particle.DUST,target.getX(),target.getY()+.35,target.getZ(),count,.36,.20,.36,0,

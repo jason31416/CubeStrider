@@ -64,13 +64,33 @@ final class ChartFormat {
             if(track.ms()<=last || !track.audio().matches("[a-z0-9_-]+[.]ogg")) throw new IOException("Invalid track @"+track.ms());
             starts.add(last=track.ms());
         }
-        for(Note n:c.notes()) {
+        var notes=c.notes();
+        for(int i=0;i<notes.size();i++) {
+            Note n=notes.get(i);
             if(n.checkpoint() && !starts.contains(n.ms())) throw new IOException("Missing track for checkpoint @"+n.ms());
             if(n.condition()!=null) {
                 Condition q=n.condition();
-                Pos.at(q.pos());
-                if(n.landing()==null || n.checkpoint() || !Set.of("enter","interact","place_block","break_block").contains(q.type()))
+                if(n.landing()==null || n.checkpoint() || !Set.of("enter","interact","place_block","break_block","ring").contains(q.type()))
                     throw new IOException("Invalid target @"+n.ms());
+                if(q.mode()!=null && (!Set.of("free","required").contains(q.mode()) || q.type().equals("enter")
+                        || n==notes.getLast()))
+                    throw new IOException("Invalid interaction mode "+q.mode()+" @"+n.ms());
+                if(n.ring()) {
+                    if(i==0 || i+1==notes.size() || n.landing()!=n.ms() || q.block()!=null)
+                        throw new IOException("Ring must be an intermediate crossing @"+n.ms());
+                    Note prev=notes.get(i-1), next=notes.get(i+1);
+                    if((prev.condition()!=null && !prev.ring()) || (next.condition()!=null && !next.ring()))
+                        throw new IOException("A glide needs a launch and landing pad @"+n.ms());
+                    if(q.deploy()!=null && (prev.ring() || !Set.of("manual","auto").contains(q.deploy())))
+                        throw new IOException("Set manual or auto deploy on the first ring @"+n.ms());
+                    Pos.at(n.pos());
+                    double[] normal=q.normal();
+                    if(normal==null && Arrays.equals(prev.pos(),n.pos()))
+                        throw new IOException("Cannot infer ring direction @"+n.ms());
+                    if(normal!=null && (normal.length!=3 || Arrays.stream(normal).allMatch(v->v==0)
+                            || !Double.isFinite(Math.hypot(Math.hypot(normal[0],normal[1]),normal[2]))))
+                        throw new IOException("Invalid ring normal @"+n.ms());
+                } else Pos.at(q.pos());
                 if(q.type().equals("enter")) Pos.at(q.to());
                 if(q.type().equals("place_block") && q.block()==null) throw new IOException("Missing placement material");
             }
@@ -92,6 +112,7 @@ final class ChartFormat {
             if(e.message()!=null && (e.message().isBlank() || e.message().length()>512 || e.space()!=null))
                 throw new IOException("Invalid chat message @"+e.ms());
             if(types>1 || types==1 && (e.particle()!=null || e.count()!=0)) throw new IOException("Conflicting event types @"+e.ms());
+            if(e.path()!=null) e.path().validate(e);
             if(e.space()!=null && (!Set.of("map","player","note","route").contains(e.space()) || e.block()!=null || e.action()!=null || e.environment()!=null ||
                     (Set.of("note","route").contains(e.space()) && e.trigger()==null))) throw new IOException("Invalid coordinate space @"+e.ms());
             if(types==0 && (e.count()<1 || e.count()>128 || (e.rgb()&0xff000000)!=0 || !Double.isFinite(e.speed()) || e.speed()<0 || e.speed()>5 ||
@@ -107,8 +128,12 @@ final class ChartFormat {
         return v!=null && v.length==3 && Float.isFinite(v[0]) && Float.isFinite(v[1]) && Float.isFinite(v[2]);
     }
     private static void environment(Environment e) throws IOException {
-        if(e!=null && (e.time()!=null && (e.time()<0 || e.time()>=24000) || e.weather()!=null && !Set.of("clear","rain").contains(e.weather())))
+        if(e==null) return;
+        if(e.time()!=null && (e.time()<0 || e.time()>=24000) || e.weather()!=null && !Set.of("clear","rain").contains(e.weather()))
             throw new IOException("Invalid time or weather");
+        if(e.duration()<0 || e.time()==null && (e.duration()>0 || e.easing()!=null)
+                || e.easing()!=null && !EASING.contains(e.easing()))
+            throw new IOException("Invalid environment time transition");
     }
     private static void cue(Chart c,Cue cue) throws IOException {
         Integer i=cue.trigger();

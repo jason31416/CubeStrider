@@ -174,7 +174,7 @@ final class Watch {
         }
         resyncFlight=false;
         if(player.getPlayerTimeOffset()!=runner.getPlayerTimeOffset() || player.isPlayerTimeRelative()!=runner.isPlayerTimeRelative())
-            player.setPlayerTime(runner.getPlayerTimeOffset(),runner.isPlayerTimeRelative());
+            TimeSync.set(player,runner.getPlayerTimeOffset(),runner.isPlayerTimeRelative());
         if(player.getPlayerWeather()!=runner.getPlayerWeather()) {
             if(runner.getPlayerWeather()==null) player.resetPlayerWeather();
             else player.setPlayerWeather(runner.getPlayerWeather());
@@ -221,7 +221,7 @@ final class Watch {
         if(flight) player.setFlying(flying);
         player.setCollidable(collidable);
         player.setSilent(silent);
-        player.setPlayerTime(timeOffset,relative);
+        TimeSync.set(player,timeOffset,relative);
         if(weather==null) player.resetPlayerWeather(); else player.setPlayerWeather(weather);
     }
 }

@@ -29,7 +29,7 @@ final class Autoplay {
     private Material held=Material.AIR;
     private long readyAt;
     private int departure;
-    private boolean closed;
+    private boolean closed, gliding;
     private record Region(int x,int z) {
         Region(Location pos) { this(pos.getBlockX()>>4,pos.getBlockZ()>>4); }
     }
@@ -149,7 +149,7 @@ final class Autoplay {
     }
     private void click(Note n,int at) {
         var c=n.condition();
-        if(c==null || c.type().equals("enter")) return;
+        if(c==null || n.ring() || c.type().equals("enter")) return;
         attack=at;
         if(c.type().equals("break_block")) lane.change(Pos.at(c.pos()),Material.AIR.createBlockData());
         if(c.type().equals("place_block")) {
@@ -161,7 +161,13 @@ final class Autoplay {
         Location back=behind();
         pin(back);
         if(!eyes.teleport(lane.demoEye) || !chase.teleport(back) || !actor.teleport(feet)) return false;
-        double stride=path.pose(ms+50).distanceSquared(feet)<.001?0:Math.sin(ms*Math.PI/300)*.58;
+        boolean inGlide=departure<notes.size() && (notes.get(departure).ring()
+                || (departure>0 && notes.get(departure-1).ring() && ms<notes.get(departure).landing()));
+        if(inGlide!=gliding) {
+            gliding=inGlide;
+            actor.getEquipment().setChestplate(new ItemStack(gliding?Material.ELYTRA:Material.DIAMOND_CHESTPLATE));
+        }
+        double stride=gliding || path.pose(ms+50).distanceSquared(feet)<.001?0:Math.sin(ms*Math.PI/300)*.58;
         double swing=Math.max(0,1-Math.abs(ms-attack-60)/145.0);
         actor.setHeadPose(new EulerAngle(Math.toRadians(feet.getPitch()),0,0));
         actor.setRightArmPose(new EulerAngle(-stride*.75-1.65*swing,0,.08));
@@ -195,7 +201,7 @@ final class Autoplay {
             Note n=notes.get(departure);
             int at=n.landing()==null?n.ms():n.landing();
             if(at>ms) break;
-            if(run.nextTarget()==departure) {
+            if(run.pendingDemo(departure)) {
                 // Resolve authored block and inventory writes before an interaction at this time.
                 if(n.condition()!=null) {
                     lane.advance(at,player);

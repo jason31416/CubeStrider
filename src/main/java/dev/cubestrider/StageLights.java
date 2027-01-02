@@ -31,13 +31,7 @@ final class StageLights {
         var a=frames.get(i-1);
         var b=frames.get(i);
         float t=Math.clamp((ms-a.t())/(float)(b.t()-a.t()),0f,1f);
-        t=switch(b.easing()==null?"linear":b.easing()) {
-            case "smooth" -> t*t*(3-2*t);
-            case "outCubic" -> 1-(1-t)*(1-t)*(1-t);
-            case "inOutSine" -> (float)((1-Math.cos(t*Math.PI))/2);
-            case "step" -> t<1?0:1;
-            default -> t;
-        };
+        t=Chart.ease(t,b.easing());
         var m=new Matrix4f();
         for(int j=0;j<3;j++) {
             float v=interpolate(a.translate()[j],b.translate()[j],t);

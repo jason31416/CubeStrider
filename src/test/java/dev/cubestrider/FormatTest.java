@@ -56,6 +56,32 @@ class FormatTest {
         assertThrows(IOException.class,()->parse(SAMPLE.replace("outCubic","bad")));
         assertThrows(IOException.class,()->parse(SAMPLE.replace("formatVersion\":2","formatVersion\":99")));
     }
+    @Test void particleMorphAndSeek() throws Exception {
+        String event="""
+            {"ms":100,"pos":[0,0,0],"particle":"minecraft:dust","count":4,
+             "path":{"duration":500,"points":[[0,0,0],[4,0,0]],"to":[[0,0,0],[4,4,0]],
+                     "shift":[0,0,4],"scale":2,"spin":[0,0,180]}},
+            """;
+        String json=SAMPLE.replace("\"events\":[","\"events\":["+event);
+        var chart=parse(json);
+        var path=chart.events().getFirst().path();
+        var mid=path.sample(.5,.5);
+        assertEquals(-1.5,mid.getX(),1e-6);
+        assertEquals(3,mid.getY(),1e-6);
+        assertEquals(2,mid.getZ(),1e-6);
+        var timeline=new Timeline(chart);
+        var output=new ArrayList<Integer>();
+        timeline.seek(350);
+        timeline.advance(350,(cue,due)->output.add(due));
+        timeline.advance(370,(cue,due)->output.add(due));
+        assertEquals(List.of(100),output);
+        timeline.seek(600);
+        timeline.advance(600,(cue,due)->output.add(due));
+        assertEquals(List.of(100),output);
+        assertThrows(IOException.class,()->parse(json.replace("[4,4,0]","[4,4]")));
+        assertThrows(IOException.class,()->parse(json.replace("[4,4,0]","[513,4,0]")));
+        assertThrows(IOException.class,()->parse(json.replace("\"scale\":2","\"interval\":1")));
+    }
     @Test void diskCacheAndAudioNames(@TempDir Path temp) throws Exception {
         var dir=Files.createDirectory(temp.resolve("demo"));
         var cache=temp.resolve("cache");

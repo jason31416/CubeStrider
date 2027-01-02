@@ -15,8 +15,8 @@ final class PlaybackPath {
     PlaybackPath(Lane lane) {
         this.lane=lane;
         Chart c=lane.song.chart();
-        hands=c.notes().stream().filter(n->n.condition()!=null && !n.condition().type().equals("enter")).toList();
-        path=new ArrayList<>(c.guide());
+        hands=c.notes().stream().filter(n->n.condition()!=null && !n.ring() && !n.condition().type().equals("enter")).toList();
+        path=new ArrayList<>(c.routeGuide());
         if(path.size()<2) {
             path.clear();
             for(Note n:c.notes()) {
@@ -34,7 +34,8 @@ final class PlaybackPath {
                 double dx=b[0]-a[0],dz=b[2]-a[2],dy=b[1]-a[1];
                 if(dx!=0 || dz!=0) {
                     heading=(float)Math.toDegrees(Math.atan2(-dx,dz));
-                    tilt=(float)Math.clamp(22-Math.toDegrees(Math.atan2(dy,Math.hypot(dx,dz)))*.68,9,63);
+                    double slope=Math.toDegrees(Math.atan2(dy,Math.hypot(dx,dz)));
+                    tilt="glide".equals(path.get(i).kind()) ? (float)-slope : (float)Math.clamp(22-slope*.68,9,63);
                 }
             }
             yaw[i]=heading; pitch[i]=tilt;
